@@ -171,7 +171,11 @@ void main() {
             isTrue,
             reason: '$p يَلتقطُ سببَ الخادمِ ولا يُمرِّرُه بالقاعدة');
       }
-      expect(client, ['lib/screens/profile_screen.dart', 'lib/services/tamara_service.dart'],
+      expect(client, [
+        'lib/screens/profile_screen.dart',
+        'lib/services/tamara_service.dart',
+        'lib/widgets/driver_transport_rides.dart',
+      ],
           reason: 'مُعالِجٌ عميليٌّ جديدٌ يُراجَعُ بدلَ أن يَطرحَ سببَ الخادم');
     });
 

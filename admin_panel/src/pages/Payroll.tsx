@@ -373,7 +373,7 @@ export default function Payroll() {
                                         <td className="px-6 py-4">
                                             <span className={`px-2.5 py-1 text-xs font-bold rounded-lg
                                                 ${row.type === 'worker' ? 'bg-pink-50 text-pink-700 border border-pink-100' : 'bg-orange-50 text-orange-700 border border-orange-100'}`}>
-                                                {row.type === 'worker' ? 'كادر تنظيف' : 'سائق سابق'}
+                                                {row.type === 'worker' ? 'كادر تنظيف' : 'سائق نقل'}
                                             </span>
                                         </td>
                                         <td className="px-6 py-4">

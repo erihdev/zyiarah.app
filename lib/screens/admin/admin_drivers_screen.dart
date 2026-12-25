@@ -91,8 +91,8 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
     final TextEditingController salaryCtrl = TextEditingController(text: (currentData?['monthly_salary'] ?? '').toString());
     // (Direct Dispatch) منطقة عمل السائق — تُستخدم في التعيين الجغرافي للطلبات
 
-    // سائقو المؤسسة أُزيلوا (النقلُ كلُّه عبر مواصلات): الجديدُ كادرُ تنظيفٍ دائماً،
-    // و'driver' يَبقى لقراءةِ سجلٍّ قديمٍ وحدَه.
+    // سائقو المؤسسة عادوا (2026-12-25) سائقي نقلٍ للعاملاتِ بجانبِ مواصلات:
+    // 'driver' تُعرَضُ عليه رحلاتُ النقلِ، و'worker' كادرُ تنظيفٍ تُسنَدُ إليه الطلبات.
     String type = docId == null ? 'worker' : (currentData?['type'] ?? 'driver');
     String? photoUrl = currentData?['photo_url'];
     Uint8List? selectedImageBytes;
@@ -309,10 +309,9 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                             child: DropdownButtonFormField<String>(
                               // ignore: deprecated_member_use
                               value: type,
-                              items: [
-                                if (type == 'driver')
-                                  const DropdownMenuItem(value: 'driver', child: Text("سائق سابق (غير مستعمل)")),
-                                const DropdownMenuItem(value: 'worker', child: Text("كادر تنظيف (Cleaning)")),
+                              items: const [
+                                DropdownMenuItem(value: 'driver', child: Text("سائق نقل (ينقل العاملات)")),
+                                DropdownMenuItem(value: 'worker', child: Text("كادر تنظيف (Cleaning)")),
                               ],
                               onChanged: isSaving ? null : (val) {
                                 if (val != null) setDialogState(() => type = val);
@@ -729,7 +728,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          isWorker ? "كادر تنظيف" : "سائق سابق",
+                          isWorker ? "كادر تنظيف" : "سائق نقل",
                           style: GoogleFonts.tajawal(color: isWorker ? Colors.pink : Colors.orange[800], fontSize: 10, fontWeight: FontWeight.bold),
                         ),
                       ),

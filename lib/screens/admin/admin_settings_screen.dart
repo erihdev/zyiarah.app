@@ -55,6 +55,8 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> with SingleTi
   final TextEditingController _transportUrlCtrl = TextEditingController();
   bool _transportEnabled = false;
   String _transportProvider = 'mowasalat';
+  String _transportPolicy = 'partner_only';
+  final TextEditingController _transportOwnMinutesCtrl = TextEditingController();
   bool _updateEnabled = false;
   bool _updateForce = false;
   bool _maintenanceMode = false;
@@ -160,6 +162,13 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> with SingleTi
                 _transportLeadCtrl.text =
                     (t['lead_minutes'] ?? kTransportDefaultLeadMinutes).toString();
                 _transportUrlCtrl.text = (t['api_base_url'] ?? '').toString();
+                _transportPolicy =
+                    kTransportDispatchPolicies.contains(t['dispatch_policy'])
+                        ? t['dispatch_policy'] as String
+                        : 'partner_only';
+                _transportOwnMinutesCtrl.text = (t['own_accept_minutes'] ??
+                        kTransportDefaultOwnAcceptMinutes)
+                    .toString();
               });
             }
           } catch (_) {}
@@ -287,6 +296,8 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> with SingleTi
       label: _transportLabelCtrl.text,
       leadMinutes: _transportLeadCtrl.text,
       baseUrl: _transportUrlCtrl.text,
+      dispatchPolicy: _transportPolicy,
+      ownAcceptMinutes: _transportOwnMinutesCtrl.text,
     );
     if (!transportCfg.ok) {
       if (mounted) {
@@ -415,6 +426,7 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> with SingleTi
     _transportLngCtrl.dispose();
     _transportLabelCtrl.dispose();
     _transportLeadCtrl.dispose();
+    _transportOwnMinutesCtrl.dispose();
     _transportUrlCtrl.dispose();
     super.dispose();
   }
@@ -658,18 +670,19 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> with SingleTi
                       // نقلُ العاملاتِ عبر مواصلات — يقرؤه الخادمُ لطلبِ رحلةِ
                       // الذهابِ لحظةَ الإسنادِ والعودةِ لحظةَ الإنجاز.
                       _buildSectionCard(
-                        title: "نقل العاملات (مواصلات)",
+                        title: "نقل العاملات",
                         icon: Icons.airport_shuttle_rounded,
                         color: const Color(0xFF1D4ED8),
                         children: [
                           const Text(
-                            "عند التفعيل يطلب الخادم من مواصلات رحلة ذهاب للعاملة من المقرّ إلى بيت العميلة لحظة إسناد الطلب، "
-                            "ورحلة عودة لحظة الإنجاز، ويُنبّه الإدارة إن لم تُقبل الرحلة قبل الموعد بساعة.",
+                            "عند التفعيل تُطلب رحلة ذهاب للعاملة من المقرّ إلى بيت العميلة لحظة إسناد الطلب، "
+                            "ورحلة عودة لحظة الإنجاز — من سائقي المؤسسة أو من مواصلات بحسب اختيارك أدناه — "
+                            "وتُنبَّه الإدارة إن لم تُقبل الرحلة قبل الموعد بساعة.",
                             style: TextStyle(fontSize: 12, color: Colors.grey, height: 1.5),
                           ),
                           const SizedBox(height: 12),
                           _buildToggle(
-                            "تفعيل النقل عبر مواصلات",
+                            "تفعيل نقل العاملات",
                             "مطفأ = لا تُطلب أي رحلة (الوضع اليدوي الحالي).",
                             _transportEnabled,
                             (v) => setState(() => _transportEnabled = v),
@@ -677,9 +690,33 @@ class _AdminSettingsScreenState extends State<AdminSettingsScreen> with SingleTi
                           ),
                           const SizedBox(height: 8),
                           DropdownButtonFormField<String>(
+                            initialValue: _transportPolicy,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: "من ينقل العاملات؟",
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            items: [
+                              for (final p in kTransportDispatchPolicies)
+                                DropdownMenuItem(value: p, child: Text(transportPolicyLabel(p))),
+                            ],
+                            onChanged: (v) => setState(() => _transportPolicy = v ?? 'partner_only'),
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.only(top: 6, bottom: 4),
+                            child: Text(
+                              "سائقو المؤسسة يرون الرحلة في تطبيقهم ويقبلها أولهم. مع «أولاً ثم مواصلات» تُحوَّل الرحلة لمواصلات آلياً إن لم يقبلها أحد خلال المهلة أدناه.",
+                              style: TextStyle(fontSize: 11, color: Colors.grey, height: 1.5),
+                            ),
+                          ),
+                          if (_transportPolicy != 'partner_only')
+                            _buildPremiumField("مهلة قبول سائق المؤسسة (دقائق)", "10", _transportOwnMinutesCtrl, Icons.hourglass_bottom_rounded),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
                             initialValue: _transportProvider,
                             decoration: const InputDecoration(
-                              labelText: "المزوّد",
+                              labelText: "الشركة الشريكة",
                               border: OutlineInputBorder(),
                               isDense: true,
                             ),
