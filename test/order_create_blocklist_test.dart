@@ -68,6 +68,9 @@ const Map<String, String> _notAnOrderFlag = {
   'replace': 'مفتاحُ قرارِ transport.decide (كائنٌ مُعاد)',
   'alerted_unaccepted': 'علَمٌ تحتَ transport.outbound — الأعلى محجوب',
   // حقولٌ على مجموعاتٍ أخرى — لها قواعدُها.
+  'alerted': 'حقلُ transport_rides (fleet.js) — كتابتُها للخادمِ وحدَه '
+      'بالقواعد، ومفتاحُ عائدِ sweepRides',
+  'late_alerted': 'حقلُ transport_rides (fleet.js) — كتابتُها للخادمِ وحدَه',
   'is_available': 'حقلُ drivers (حالةُ اتصالِ السائقِ نفسِه)',
   'is_active': 'حقلُ drivers — syncWorkerPool يُفعّلُ/يُوقِفُ العاملاتِ المُجسَّدة',
   'pool': 'حقلُ drivers — علَمُ العاملةِ المُجسَّدةِ من العدد (syncWorkerPool)',

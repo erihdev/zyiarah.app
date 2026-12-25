@@ -106,6 +106,26 @@ function isAssignableDriver(driverData, userData) {
   return isActiveDriverDoc(driverData) && hasDriverRole(userData);
 }
 
+// ═══ وسائقُ النقلِ سؤالٌ آخر (طلبُ المالكِ 2026-12-25) ═══
+//
+// عادَ للمؤسّسةِ سائقون يَنقلون العاملاتِ إلى جانبِ مواصلات. دورُهم `driver`
+// وتُعرَضُ عليهم **رحلاتٌ** (`fleet.js`) لا طلبات: الطلبُ يُحجَزُ للعاملةِ
+// كما هو، والسعةُ عددُ العاملاتِ كما هي — فلا يَدخلون `isAssignableDriver`.
+
+/** دورُ سائقِ النقلِ في `users/{id}` و`drivers/{id}`. */
+const TRANSPORT_DRIVER_ROLE = "driver";
+
+/**
+ * هل يَقبلُ هذا الحسابُ رحلاتِ النقل؟ نشطٌ **و** حسابُ دخولٍ بدورِ سائق.
+ * @param {object|null|undefined} driverData بيانات `drivers/{id}`
+ * @param {object|null|undefined} userData بيانات `users/{id}`
+ * @return {boolean}
+ */
+function isActiveTransportDriver(driverData, userData) {
+  return isActiveDriverDoc(driverData) && !!userData &&
+    (userData.staff_role || userData.role) === TRANSPORT_DRIVER_ROLE;
+}
+
 // ═══ العاملاتُ عددٌ تَضبطُه الإدارة (قرارُ المالك 2026-10-31) ═══
 //
 // الإدارةُ لا تُسجّلُ العاملاتِ بأسمائهنّ: تَضعُ **رقماً** — عددَ العاملاتِ
@@ -192,7 +212,7 @@ function assignabilityProblem(driverData, userData) {
   }
   if (!hasDriverRole(userData)) {
     return "هذا الحساب ليس كادر تنظيف — الطلبات تُسنَد للعاملات وحدهنّ " +
-      "(النقل عبر مواصلات). اختر عاملة، أو صحّح تصنيفه من شاشة الكادر.";
+      "(السائق تُعرض عليه الرحلات لا الطلبات). اختر عاملة، أو صحّح تصنيفه من شاشة الكادر.";
   }
   return null;
 }
@@ -216,6 +236,8 @@ const GET_ALL_CHUNK = 300;
 
 module.exports = {
   DRIVER_ROLE,
+  TRANSPORT_DRIVER_ROLE,
+  isActiveTransportDriver,
   POOL_WORKER_PREFIX,
   isPoolWorkerDoc,
   poolSize,

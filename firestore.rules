@@ -595,6 +595,20 @@ service cloud.firestore {
                    'is_active', 'is_suspended', 'role', 'type', 'pool']);
     }
 
+    // ─── Transport rides (سائقو المؤسّسة) ─────────────────────────────────
+    // تَكتبُها الدوالُّ وحدَها (functions/fleet.js): القبولُ معاملةٌ مع الطلب،
+    // فكتابةٌ من الجهازِ تُسنِدُ رحلةً لسائقَين. والعرضُ المفتوحُ لا يَحملُ
+    // بياناتِ العميلة؛ تُنسَخُ عندَ القبولِ فلا يَراها إلّا سائقُها.
+    match /transport_rides/{rideId} {
+      allow read: if isAdmin() ||
+        (isLoggedIn() && resource.data.driver_uid == request.auth.uid) ||
+        (isLoggedIn() && resource.data.status == 'offered' &&
+          getUserRole() == 'driver' &&
+          get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('is_active', true) != false &&
+          get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data.get('is_suspended', false) != true);
+      allow write: if false;
+    }
+
     // ─── FCM Tokens ───────────────────────────────────────────────────────
     // SECURITY: the `role` field on a token drives ADMIN_BROADCAST fan-out. A user must
     // not tag their own device with a privileged role to eavesdrop on admin pushes, so a

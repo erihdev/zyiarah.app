@@ -1235,7 +1235,7 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
                     color: Color(0xFF1D4ED8), size: 20),
                 const SizedBox(width: 8),
                 Text(
-                  'نقل العاملة — مواصلات',
+                  'نقل العاملة',
                   style: GoogleFonts.tajawal(
                     fontWeight: FontWeight.bold,
                     fontSize: 16,
@@ -1281,6 +1281,9 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
               ),
             ],
           ),
+          if (leg.providerLabel != null)
+            Text('الناقل: ${leg.providerLabel}',
+                style: GoogleFonts.tajawal(fontSize: 12, color: Colors.grey.shade700)),
           if (pickupText != null)
             Text('الانطلاق: $pickupText',
                 style: GoogleFonts.tajawal(fontSize: 12, color: Colors.grey.shade700)),
@@ -1306,6 +1309,18 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
                 onTap: () => _retryTransportRide(leg.leg),
               ),
             ),
+          // التحويلُ بين سائقي المؤسّسةِ ومواصلات — قبلَ أن تَتحرّكَ السيارة.
+          if (leg.canTransfer && leg.provider != null && _canEditOrders)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: _operationButton(
+                label: leg.isOwnFleet ? 'حوّلها إلى مواصلات' : 'حوّلها إلى سائقي المؤسسة',
+                icon: Icons.swap_horiz_rounded,
+                color: const Color(0xFF7C3AED),
+                onTap: () => _retryTransportRide(leg.leg,
+                    via: leg.isOwnFleet ? 'partner' : 'fleet'),
+              ),
+            ),
         ],
       ),
     );
@@ -1313,16 +1328,19 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
 
   /// إعادةُ طلبِ رحلةٍ بيدِ الإدارة — نداءٌ مُغيِّرٌ للحالة (قد يَكونُ الخادمُ
   /// أرسلَ الطلبَ ثمّ انقطع)، فهو في `_statefulCallFiles` كسائرِ هذه الشاشة.
-  Future<void> _retryTransportRide(String leg) async {
+  ///
+  /// `via` (`fleet` | `partner`) يُحوِّلُها إلى ناقلٍ بعينِه بدلَ سياسةِ الإعدادات.
+  Future<void> _retryTransportRide(String leg, {String? via}) async {
     setState(() => _isLoading = true);
     try {
       await FirebaseFunctions.instance
           .httpsCallable('retryTransportRide')
-          .call({'orderId': widget.orderId, 'leg': leg});
+          .call({'orderId': widget.orderId, 'leg': leg, if (via != null) 'via': via});
       await _fetchOrder();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('أُعيد طلب الرحلة ✅', style: GoogleFonts.tajawal()),
+          content: Text(via == null ? 'أُعيد طلب الرحلة ✅' : 'حُوِّلت الرحلة ✅',
+              style: GoogleFonts.tajawal()),
           backgroundColor: Colors.green,
         ));
       }

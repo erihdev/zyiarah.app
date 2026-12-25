@@ -37,6 +37,7 @@ class TransportLegView {
     this.pickupAt,
     this.etaMinutes,
     this.error,
+    this.provider,
   });
 
   /// `outbound` أو `return`.
@@ -48,6 +49,9 @@ class TransportLegView {
   final DateTime? pickupAt;
   final int? etaMinutes;
   final String? error;
+
+  /// مَن يَنقلُ هذه الساق: `fleet` (سائقو المؤسّسة)، `mowasalat`، `simulator`.
+  final String? provider;
 
   /// يَقرأُ ساقاً من خريطةِ الطلب؛ `null` إن لم تُطلَب بعد.
   static TransportLegView? fromOrder(Map<String, dynamic> order, String leg) {
@@ -69,6 +73,7 @@ class TransportLegView {
       pickupAt: pickup is Timestamp ? pickup.toDate() : null,
       etaMinutes: eta is num ? eta.toInt() : null,
       error: _nonEmpty(raw['error']),
+      provider: _nonEmpty(raw['provider']),
     );
   }
 
@@ -87,6 +92,16 @@ class TransportLegView {
 
   String get legLabel => leg == 'outbound' ? 'الذهاب' : 'العودة';
 
+  /// اسمُ الناقلِ بالعربيّة، أو `null` إن لم يُكتَب بعد.
+  String? get providerLabel =>
+      provider == null ? null : transportProviderLabel(provider!);
+
+  bool get isOwnFleet => provider == 'fleet';
+
+  /// هل يَجوزُ تحويلُ الساقِ إلى ناقلٍ آخر؟ قبلَ أن تَتحرّكَ السيارةُ وحدَه —
+  /// مرآةُ `UNDERWAY_STATES` في الخادم (الذي يَرفضُ ما عداه).
+  bool get canTransfer => !const {'driving', 'arrived', 'completed'}.contains(state);
+
   /// النصُّ العربيُّ للحالة — لا حرفَ لاتينيّاً خامّاً في واجهةٍ عربيّة.
   String get stateLabel => transportStateLabel(state);
 
@@ -98,6 +113,14 @@ class TransportLegView {
     return [driverName, driverPlate].whereType<String>().join(' — ');
   }
 }
+
+/// تسميةُ الناقل.
+String transportProviderLabel(String provider) => switch (provider) {
+      'fleet' => 'سائقو المؤسسة',
+      'mowasalat' => 'مواصلات',
+      'simulator' => 'محاكي',
+      _ => 'غير معروف',
+    };
 
 /// تسميةُ الحالة.
 String transportStateLabel(String state) {

@@ -1,4 +1,6 @@
 import 'package:zyiarah/widgets/driver_store_deliveries.dart';
+import 'package:zyiarah/widgets/driver_transport_rides.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:zyiarah/utils/error_report.dart';
 import 'package:zyiarah/utils/map_tiles.dart';
 import 'package:zyiarah/utils/order_lifecycle.dart';
@@ -274,6 +276,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
             .updateDriverLocation(oid, GeoPoint(pos.latitude, pos.longitude))
             .catchError((e) => debugPrint("Location sync write error: $e"));
       }
+      final rid = _activeRideId;
+      if (rid != null) _sendRideLocation(rid, pos);
     }, onError: (e) {
       if (e is PermissionDeniedException) {
         // DRIVER-006: إذن الموقع سُحب أثناء الجلسة — أوقف وأبلغ السائق.
@@ -293,6 +297,42 @@ class _DriverDashboardState extends State<DriverDashboard> {
     });
   }
 
+  // ——— سائقُ المؤسّسة: موقعُه في طريقِ الذهابِ يُرفَعُ على رحلتِه ———
+  // الرحلةُ ليست طلباً مُسنَداً إليه (`driver_id` للعاملة)، فلا يَكتبُ على
+  // الطلبِ مباشرةً: الخادمُ يَتحقّقُ أنّ الرحلةَ له ثمّ يَضعُ الموقعَ حيثُ
+  // تَقرؤه خريطةُ العميلةِ ورادارُ الإدارة. نداءٌ كلَّ ربعِ دقيقةٍ على الأكثر.
+  String? _activeRideId;
+  DateTime? _lastRideLocAt;
+
+  void _setTrackedRide(String? rideId) {
+    if (_activeRideId == rideId) return;
+    _activeRideId = rideId;
+    _lastRideLocAt = null;
+    if (rideId != null) {
+      _startPositionStream(tracking: true);
+    } else if (_activeOrderId == null && _hasLocationStream) {
+      _startPositionStream(tracking: false);
+    }
+  }
+
+  void _sendRideLocation(String rideId, Position pos) {
+    final now = DateTime.now();
+    final last = _lastRideLocAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastRideLocAt = now;
+    FirebaseFunctions.instance
+        .httpsCallable('updateFleetRide')
+        .call({
+          'rideId': rideId,
+          'action': 'location',
+          'location': {'lat': pos.latitude, 'lng': pos.longitude},
+        })
+        .timeout(kNetCallTimeout)
+        .then((_) {}, onError: (e) => debugPrint("Ride location error: $e"));
+  }
+
   void _startSync(String orderId) {
     if (_activeOrderId == orderId && _posTracking) return;
     _activeOrderId = orderId;
@@ -305,12 +345,19 @@ class _DriverDashboardState extends State<DriverDashboard> {
     if (_hasLocationStream) _startPositionStream(tracking: false);
   }
 
+  /// سائقُ نقلٍ لا كادرُ تنظيف — من مستندِ `drivers` نفسِه (`type`).
+  static bool _isTransportDriver(DocumentSnapshot? doc) {
+    final d = doc?.data();
+    return d is Map && d['type'] == 'driver';
+  }
+
   @override
   void dispose() {
     // رفع الجيل يمنع نداء _startPositionStream معلّقاً من إنشاء اشتراك بعد التخلص.
     _posStreamGen++;
     _posSub?.cancel();
     _activeOrderId = null;
+    _activeRideId = null;
     _posHub.close();
     super.dispose();
   }
@@ -402,6 +449,15 @@ class _DriverDashboardState extends State<DriverDashboard> {
                             children: [
                               // توصيلاتُ المتجرِ المُسندةُ من الإدارة (store_orders) —
                               // قسمٌ مستقلٌّ فوقَ مهامِّ الخدمات، يَختفي حين لا شيء.
+                              // رحلاتُ نقلِ العاملاتِ — لسائقِ المؤسّسةِ وحدَه
+                              // (كادرُ التنظيفِ لا تُعرَضُ عليه، والقواعدُ
+                              // تَرفضُ قراءتَه لها).
+                              if (_currentDriverId != null &&
+                                  _isTransportDriver(snapshot.data))
+                                DriverTransportRides(
+                                  driverId: _currentDriverId!,
+                                  onTrackedRide: _setTrackedRide,
+                                ),
                               if (_currentDriverId != null)
                                 DriverStoreDeliveries(driverId: _currentDriverId!),
                               _buildMainSection(),

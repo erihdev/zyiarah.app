@@ -43,6 +43,7 @@ const slots = require("./slots");
 const phoneLib = require("./phone");
 // نقلُ العاملاتِ عبر مواصلات: السياسةُ في transport.js والنقلُ في mowasalat_api.js.
 const transport = require("./transport");
+const fleet = require("./fleet");
 const mowasalat = require("./mowasalat_api");
 initializeApp();
 
@@ -8054,7 +8055,9 @@ exports.tabbyWebhook = onRequest(
 //
 // التفعيلُ بمستندِ `system_configs/transport` (`enabled`, `provider`,
 // `hq_location`, `hq_label`, `lead_minutes`, `api_base_url`) — غيابُه يَعني
-// لا نقلَ، فالنشرُ آمنٌ قبلَ قرارِ التفعيل.
+// لا نقلَ، فالنشرُ آمنٌ قبلَ قرارِ التفعيل. و`dispatch_policy` (2026-12-25)
+// تَقولُ مَن يَنقل: الشريكُ وحدَه (الافتراض)، أو سائقو المؤسّسةِ أوّلاً ثمّ
+// الشريكُ بعدَ `own_accept_minutes`، أو سائقو المؤسّسةِ وحدَهم (`fleet.js`).
 
 /**
  * اعتمادياتُ النقلِ من الإعداداتِ والأسرار. `provider: null` يَعني «معطَّل
@@ -8070,11 +8073,13 @@ async function _transportDeps(db) {
   } catch {
     apiKey = "";
   }
-  const provider = transport.selectProvider(cfg, {apiKey});
-  if (cfg.enabled && !provider) {
-    console.warn("[transport] enabled but no provider: missing MOWASALAT_API_KEY or api_base_url");
+  const now = new Date();
+  const own = fleet.fleetProvider(db, {queuePush, now});
+  const resolved = transport.resolveProviders(cfg, {apiKey}, own);
+  if (cfg.enabled && !resolved.partner && cfg.dispatchPolicy !== "own_only") {
+    console.warn("[transport] enabled but no partner: missing MOWASALAT_API_KEY or api_base_url");
   }
-  return {cfg, provider, queuePush, now: new Date()};
+  return {cfg, ...resolved, own, queuePush, now, GeoPoint};
 }
 
 exports.onOrderTransport = onDocumentWritten(
@@ -8120,7 +8125,7 @@ exports.mowasalatWebhook = onRequest(
       try {
         const ev = mowasalat.parseWebhookEvent(req.body);
         const r = await transport.applyRideEvent(getFirestore(), ev,
-            {queuePush, now: new Date(), GeoPoint});
+            {queuePush, now: new Date(), GeoPoint, providerName: "mowasalat"});
         console.log(`mowasalatWebhook: ${ev.reference || "?"} ${ev.status || "?"} → ${JSON.stringify(r)}`);
       } catch (e) {
         console.error("mowasalatWebhook processing error:", e.message);
@@ -8128,9 +8133,16 @@ exports.mowasalatWebhook = onRequest(
     });
 
 exports.sweepTransportRides = onSchedule(
-    {schedule: "every 10 minutes", timeZone: "Asia/Riyadh"},
+    // خمسٌ لا عشر: مهلةُ قبولِ سائقي المؤسّسةِ تُقاسُ بالدقائق.
+    {schedule: "every 5 minutes", timeZone: "Asia/Riyadh", secrets: ["MOWASALAT_API_KEY"]},
     async () => {
       const db = getFirestore();
+      try {
+        const r = await fleet.sweepRides(db, await _transportDeps(db));
+        if (Object.values(r).some((x) => x > 0)) console.log(`[fleet] sweep: ${JSON.stringify(r)}`);
+      } catch (e) {
+        console.error("[fleet] sweepRides failed:", e.message);
+      }
       try {
         const n = await transport.sweepUnacceptedRides(db, {queuePush, now: new Date(), Timestamp});
         if (n) console.log(`[transport] sweep: ${n} unaccepted ride alert(s)`);
@@ -8151,8 +8163,35 @@ exports.sweepTransportRides = onSchedule(
     });
 
 /**
+ * فعلُ سائقِ المؤسّسةِ على رحلة: قبولٌ، انطلاقٌ، وصولٌ، إنهاءٌ، اعتذارٌ،
+ * وموقعُه وهو يَقود. الأهليّةُ والمِلكيّةُ في `fleet.updateRide` لا هنا.
+ */
+exports.updateFleetRide = onCall(
+    {cpu: 0.25, secrets: ["MOWASALAT_API_KEY"]},
+    async (request) => {
+      if (!request.auth) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول أولاً");
+      const {rideId, action, location} = request.data || {};
+      if (typeof rideId !== "string" || !/^[\w-]{1,200}$/.test(rideId) ||
+          !fleet.ACTIONS.includes(action)) {
+        throw new HttpsError("invalid-argument", "بيانات الرحلة غير صحيحة");
+      }
+      const db = getFirestore();
+      const deps = await _transportDeps(db);
+      // الاعتذارُ يَحتاجُ مَن يُعادُ الطلبُ منه؛ وما عداه رحلةٌ قائمةٌ تُكمَلُ
+      // ولو أُطفئَ النقلُ بعدَ قبولِها.
+      if (action === "release" && (!deps.cfg.enabled || !deps.provider)) {
+        throw new HttpsError("failed-precondition", "النقل غير مفعّل، تواصل مع الإدارة");
+      }
+      const r = await fleet.updateRide(db,
+          {uid: request.auth.uid, rideId, action, location}, deps);
+      if (!r.ok) throw new HttpsError("failed-precondition", fleet.REFUSALS[r.reason]);
+      return {ok: true, status: r.status};
+    });
+
+/**
  * إعادةُ طلبِ رحلةٍ بيدِ الإدارة (من تفاصيلِ الطلب) بعدَ فشلٍ أو إلغاءٍ من
- * المزوّد: جيلٌ جديدٌ يُلغي السابقَ إن كان حيّاً.
+ * المزوّد، أو **تحويلُها** بين سائقي المؤسّسةِ والشريكِ (`via`): جيلٌ جديدٌ
+ * يُلغي السابقَ إن كان حيّاً.
  */
 exports.retryTransportRide = onCall(
     {cpu: 0.25, secrets: ["MOWASALAT_API_KEY"]},
@@ -8168,13 +8207,21 @@ exports.retryTransportRide = onCall(
       if (!deps.cfg.enabled) {
         throw new HttpsError("failed-precondition", "نقل العاملات غير مفعّل في الإعدادات");
       }
+      const via = request.data && request.data.via;
+      if (via === "fleet" || via === "partner") {
+        // اختيارٌ صريحٌ: لا تحويلَ آليّاً فوراً من فوقِ اختيارِ الإدارة.
+        deps.provider = via === "fleet" ? deps.own : deps.partner;
+        deps.fallback = null;
+      }
       if (!deps.provider) {
         throw new HttpsError("failed-precondition",
             "مزوّد النقل غير مهيّأ: مفتاح مواصلات أو عنوان الواجهة غائب");
       }
-      const r = await transport.requestLeg(db, orderId, leg, true, deps);
+      const r = await transport.requestLeg(db, orderId, leg, true, deps,
+          (cur) => !cur || !transport.UNDERWAY_STATES.includes(cur.state));
       if (r.outcome === "noop") {
-        throw new HttpsError("not-found", "الطلب غير موجود");
+        throw new HttpsError("failed-precondition",
+            "الطلب غير موجود، أو الرحلة بدأت فعلاً ولا يمكن إعادة طلبها");
       }
       return {ok: r.outcome === "requested", outcome: r.outcome, gen: r.gen || null};
     });

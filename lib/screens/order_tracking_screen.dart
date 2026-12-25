@@ -1,3 +1,4 @@
+import 'package:zyiarah/utils/transport_ride.dart';
 import 'package:flutter/material.dart';
 import 'package:zyiarah/utils/map_tiles.dart';
 import 'package:flutter/services.dart';
@@ -301,7 +302,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                     IconButton(
                       tooltip: 'محادثة واتساب',
                       onPressed: () {
-                        final phone = data['driver_phone'] as String?;
+                        final phone = _contactPhone(data);
                         if (phone != null && phone.isNotEmpty) {
                           _whatsappDriver(phone);
                         } else {
@@ -315,7 +316,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                     IconButton(
                       tooltip: 'اتصال مباشر',
                       onPressed: () {
-                        final phone = data['driver_phone'] as String?;
+                        final phone = _contactPhone(data);
                         if (phone != null && phone.isNotEmpty) {
                           _callDriver(phone);
                         } else {
@@ -456,8 +457,23 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
   /// «None» اسماً لفريقِها.
   static String? _driverName(Map<String, dynamic> data) {
     final n = (data['assigned_driver'] ?? '').toString().trim();
-    if (n.isEmpty || n == 'None') return null;
+    if (n.isEmpty || n == 'None') return _rideLeg(data)?.driverName;
     return n;
+  }
+
+  /// رحلةُ النقلِ الجاريةُ الآن (الذهابُ حتى يَكتملَ الطلبُ ثمّ العودة).
+  static TransportLegView? _rideLeg(Map<String, dynamic> data) {
+    final leg = data['status'] == 'completed' ? 'return' : 'outbound';
+    final v = TransportLegView.fromOrder(data, leg);
+    return v != null && v.isLive ? v : null;
+  }
+
+  /// رقمُ مَن تُكلِّمُه العميلة: رقمُ الفريقِ إن كان، وإلّا سائقُ الرحلةِ
+  /// الجارية — فالعاملاتُ عددٌ بلا جوّالات، وسائقُ النقلِ هو مَن في الطريق.
+  static String? _contactPhone(Map<String, dynamic> data) {
+    final p = (data['driver_phone'] ?? '').toString().trim();
+    if (p.isNotEmpty) return p;
+    return _rideLeg(data)?.driverPhone;
   }
 
   /// تقييمُ السائق على الطلب، أو `null` إن لم يُختم. صفرٌ أو قيمةٌ تالفة =

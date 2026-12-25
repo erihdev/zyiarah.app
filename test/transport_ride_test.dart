@@ -58,6 +58,8 @@ void main() {
       expect(v.etaMinutes, 7);
       expect(v.pickupAt, isNotNull);
       expect(v.legLabel, 'الذهاب');
+      expect(v.provider, isNull);
+      expect(v.providerLabel, isNull);
       expect(TransportLegView.fromOrder(order, 'return'), isNull);
       expect(TransportLegView.fromOrder({}, 'outbound'), isNull);
       expect(
@@ -98,6 +100,42 @@ void main() {
     });
   });
 
+  group('الناقلُ والتحويل', () {
+    TransportLegView of(String st, String provider) =>
+        TransportLegView.fromOrder({
+          'transport': {
+            'outbound': {'state': st, 'provider': provider},
+          },
+        }, 'outbound')!;
+
+    test('الناقلُ يُسمّى بالعربيّة', () {
+      expect(of('accepted', 'fleet').providerLabel, 'سائقو المؤسسة');
+      expect(of('accepted', 'fleet').isOwnFleet, isTrue);
+      expect(of('accepted', 'mowasalat').providerLabel, 'مواصلات');
+      expect(of('accepted', 'mowasalat').isOwnFleet, isFalse);
+      expect(of('accepted', 'x').providerLabel, 'غير معروف');
+    });
+
+    test('التحويلُ قبلَ التحرّكِ وحدَه — مرآةُ UNDERWAY_STATES', () {
+      final server = _read('functions/transport.js');
+      final underway = _jsSet(server, 'UNDERWAY_STATES');
+      expect(underway, isNotEmpty);
+      for (final st in {...kTransportLiveStates, ...kTransportFinalStates}) {
+        expect(of(st, 'fleet').canTransfer, !underway.contains(st),
+            reason: 'حالةُ $st');
+      }
+    });
+
+    test('شاشةُ الإدارةِ تَعرضُ الناقلَ وتُحوِّلُ بـvia', () {
+      final src = _read('lib/screens/admin/admin_order_details_screen.dart');
+      expect(src, contains('leg.providerLabel'));
+      expect(src, contains('leg.canTransfer && leg.provider != null && _canEditOrders'));
+      expect(src, contains("via: leg.isOwnFleet ? 'partner' : 'fleet'"));
+      final index = _read('functions/index.js');
+      expect(index, contains('via === "fleet" || via === "partner"'));
+    });
+  });
+
   group('مرآةُ الحالاتِ مع الخادم', () {
     test('kTransportLiveStates/kTransportFinalStates تُساويانِ transport.js',
         () {
@@ -123,6 +161,8 @@ void main() {
       String label = 'المقرّ',
       String lead = '45',
       String url = 'https://api.example',
+      String policy = 'partner_only',
+      String ownMinutes = '',
     }) =>
         transportSettingsPayload(
           enabled: enabled,
@@ -132,6 +172,8 @@ void main() {
           label: label,
           leadMinutes: lead,
           baseUrl: url,
+          dispatchPolicy: policy,
+          ownAcceptMinutes: ownMinutes,
         );
 
     test('مستندٌ صالحٌ كاملُ المفاتيح، والأرقامُ العربيّةُ تُقبَل', () {
@@ -174,6 +216,37 @@ void main() {
       expect(build(url: 'http://x').error, contains('https'));
       final sim = build(provider: 'simulator', url: '');
       expect(sim.ok, isTrue, reason: sim.error);
+    });
+
+    test('سياسةُ الإسناد: مرآةُ الخادم، والعنوانُ يُطلَبُ بحسبِها', () {
+      final server = _read('functions/transport.js');
+      expect(kTransportDispatchPolicies.toSet(),
+          _jsSet(server, 'DISPATCH_POLICIES'));
+      final m = RegExp(r'const DEFAULT_OWN_ACCEPT_MINUTES = (\d+);')
+          .firstMatch(server);
+      expect(int.parse(m!.group(1)!), kTransportDefaultOwnAcceptMinutes);
+
+      expect(build(policy: 'uber').error, contains('سياسة'));
+      // مواصلات وحدَها: العنوانُ مطلوب. سائقو المؤسّسةِ أوّلاً: يَجوزُ فارغاً
+      // ولا يَجوزُ مكتوباً خطأً. سائقو المؤسّسةِ فقط: لا يُسأَلُ عنه.
+      expect(build(url: '').error, contains('https'));
+      final first = build(policy: 'own_first', url: '');
+      expect(first.ok, isTrue, reason: first.error);
+      expect(build(policy: 'own_first', url: 'http://x').error,
+          contains('https'));
+      final only = build(policy: 'own_only', url: 'anything');
+      expect(only.ok, isTrue, reason: only.error);
+      expect(only.payload!['dispatch_policy'], 'own_only');
+
+      expect(build().payload!['own_accept_minutes'],
+          kTransportDefaultOwnAcceptMinutes);
+      expect(build(ownMinutes: '٢٠').payload!['own_accept_minutes'], 20);
+      expect(build(ownMinutes: '0').error, contains('مهلة قبول'));
+      expect(build(ownMinutes: '2000').error, contains('مهلة قبول'));
+      expect(build(ownMinutes: 'x').error, contains('مهلة قبول'));
+      for (final p in kTransportDispatchPolicies) {
+        expect(RegExp(r'[A-Za-z]').hasMatch(transportPolicyLabel(p)), isFalse);
+      }
     });
 
     test('المفاتيحُ المكتوبةُ مجموعةً كاملةً = ما يَقرؤه الخادم', () {
