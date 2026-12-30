@@ -152,4 +152,101 @@ t("(ز) حارسُ مكافحةِ الترحيلِ ما زال قائماً بش
       "فحصُ دورِ الموظّفِ سقط — فلا مسارَ شرعيَّ لتنبيهٍ من موظّف");
 });
 
+// ═══ والكادرُ الميدانيُّ ليس إدارة (2026-12-30) ═══
+//
+// شِقُّ «موظّف» في الحارسِ أعلاه (`r != null && r !== "client"`) كان يَشملُ
+// **العاملةَ وسائقَ النقل** بثقةِ الإدارةِ كاملةً. فحسابٌ ميدانيٌّ واحدٌ — على
+// هاتفٍ شخصيّ — يَكتبُ في الطابور: إشعاراً بعنوانٍ ونصٍّ من اختيارِه إلى أيِّ
+// عميلة، وبثّاً إداريّاً بأيِّ نوع («طلب جديد»، «تم الدفع»)، وبريداً من
+// `no-reply@zyiarah.com` بمحتوًى من اختيارِه إلى بريدِ الإدارةِ وكلِّ بريدٍ
+// مسجَّل. وهو التصيّدُ الذي كُتبَ الحارسُ لمنعِه، باقياً لفئةٍ يَزيدُ عددُها
+// مع عودةِ سائقي المؤسّسة.
+//
+// وتطبيقُ الكادرِ لا يُرسِلُ إلى غيرِه إلّا نوعَين (`drivers.fieldStaffNotice`):
+// فلا يَمرُّ سواهما، والأوّلُ مربوطٌ بطلبٍ مُسنَدٍ إلى المُرسِل، **والنصُّ
+// يَكتبُه الخادم**، ولا بريدَ إلى غيرِه. القاعدةُ نفسُها في `drivers.test.js`؛
+// وهنا أنّ المُعالِجَ يَسألُها في موضعَيه ولا يَتخطّاها بقراءةٍ مباشرة.
+
+const {FIELD_NOTICE_TYPES} = require("../drivers");
+
+const relayStart = code.indexOf("const _processNotifQueueDoc = async (event) => {");
+const relayEnd = code.indexOf("\nexports.", relayStart);
+const relay = code.slice(relayStart, relayEnd);
+
+t("(ح) طلبُ الكادرِ الميدانيِّ يَمرُّ بنوعَيه وحدَهما، ونصُّه نصُّ الخادم", () => {
+  assert.ok(relayStart > 0 && relayEnd > relayStart, "لم يُعثَر على المُعالِج");
+  const a = relay.indexOf("let senderIsTrusted = snap.ref.parent.id");
+  const b = relay.indexOf("const targetsOtherUser");
+  assert.ok(a > 0 && b > a);
+  const trust = relay.slice(a, b);
+  const order = [
+    "senderIsTrusted = r != null && r !== \"client\"",
+    "staffSenderTier(cu.data())",
+    "await _fieldStaffNotice(trigger)",
+    "senderIsTrusted = notice != null",
+    "({title, body, data} = notice)",
+  ].map((needle) => trust.indexOf(needle));
+  assert.ok(order.every((i) => i > 0), `حلقةٌ غائبة: ${order}`);
+  assert.deepStrictEqual([...order].sort((x, y) => x - y), order,
+      "الترتيب: الدورُ ثمّ المنزلةُ ثمّ القاعدةُ ثمّ الحكمُ ثمّ النصّ");
+  assert.ok(/tier !== "staff"/.test(trust) && /tier === "field" \?/.test(trust),
+      "غيرُ الإدارةِ كلُّه يُضيَّق، والميدانيُّ وحدَه يُسألُ عن نوعَيه");
+  // أربعةُ إسناداتٍ لا خامسَ يُعيدُ الثقةَ بعدَ الحكم: المجموعةُ، الدورُ، الحكمُ، الخطأ.
+  assert.strictEqual((trust.match(/senderIsTrusted = /g) || []).length, 4);
+
+  // العنوانُ والنصُّ والبياناتُ متغيّراتٌ تُستبدَل — ولا قراءةَ مباشرةً من
+  // المستندِ تَتخطّى الاستبدالَ فتُعيدُ صياغةَ المُرسِل.
+  assert.ok(relay.includes("let {title, body, data = {}} = trigger;"));
+  assert.ok(!/trigger\.(title|body|data)\b/.test(relay),
+      "قراءةٌ مباشرةٌ من مستندِ الطابورِ تَتخطّى نصَّ الخادم");
+  assert.ok(!/const \{[^}]*\b(title|body|data)\b[^}]*\} = trigger/.test(relay),
+      "العنوانُ أو النصُّ عادَ ثابتاً لا يُستبدَل");
+});
+
+t("(ط) بريدُ الكادرِ الميدانيِّ إلى نفسِه فقط", () => {
+  assert.ok(new RegExp("if \\(r != null && r !== \"client\" &&\\s+" +
+      "staffSenderTier\\(cu\\.data\\(\\)\\) === \"staff\"\\) \\{\\s+" +
+      "emailSenderOk = true;").test(relay),
+  "استثناءُ الموظّفِ في البريدِ لا يَسألُ المنزلة — فالكادرُ يُراسِلُ باسمِ المنشأة");
+  // موضعانِ يَقرآنِ الدور (الثقةُ والبريد)، وكلاهما يَسألُ المنزلة.
+  const reads = [...relay.matchAll(/r != null && r !== "client"/g)];
+  assert.strictEqual(reads.length, 2, "موضعٌ ثالثٌ يَقرأُ الدور — أيَسألُ المنزلة؟");
+  for (const m of reads) {
+    assert.ok(relay.slice(m.index, m.index + 400).includes("staffSenderTier(cu.data())"),
+        "قراءةُ دورٍ بلا سؤالِ المنزلة");
+  }
+  // ونوعا الكادرِ ليسا من أنواعِ البريد: لو صارا منها لَذهبَ البريدُ إلى
+  // `data.customerEmail` الذي كتبَه المُرسِلُ قبلَ استبدالِ بياناتِه.
+  const w0 = relay.indexOf("const wantsEmailByType = (");
+  const emailTypes = relay.slice(w0, relay.indexOf(");", w0));
+  assert.ok(w0 > 0 && emailTypes.includes("type === \"email\""));
+  for (const ty of Object.values(FIELD_NOTICE_TYPES)) {
+    assert.ok(!emailTypes.includes(`"${ty}"`), `${ty} صارَ نوعَ بريد`);
+  }
+});
+
+t("(ي) قراءتا الخادم: الطلبُ الذي سمّاه، واسمُه من سجلٍّ لا يَكتبُه", () => {
+  const f0 = code.indexOf("async function _fieldStaffNotice(trigger) {");
+  const fn = code.slice(f0, code.indexOf("\n}\n", f0));
+  assert.ok(f0 > 0, "الدالّةُ غائبة");
+  assert.ok(fn.includes("const senderUid = String(trigger.createdBy);"));
+  assert.ok(fn.includes("db.collection(\"orders\").doc(data.orderId).get()"));
+  assert.ok(fn.includes("!data.orderId.includes(\"/\")"), "معرّفٌ بشرطةٍ مسارٌ لا طلب");
+  assert.ok(fn.includes("db.collection(\"drivers\").doc(senderUid).get()"));
+  // الاسمُ من ذلك السجلِّ وحدَه — لا من `data.driver` الذي كتبَه المُرسِل.
+  assert.ok(fn.includes("senderName = d.exists ? d.data().name : null;"));
+  assert.strictEqual((fn.match(/senderName = /g) || []).length, 2,
+      "إسنادٌ آخرُ للاسمِ — أمِن بياناتِ المُرسِل؟");
+  assert.ok(fn.includes("return fieldStaffNotice({"));
+  assert.ok(!/trigger\.(title|body)\b/.test(fn), "صياغةُ المُرسِلِ لا تُمرَّرُ إلى القاعدة");
+  assert.strictEqual((code.match(/_fieldStaffNotice\(/g) || []).length, 2,
+      "تعريفٌ ونداءٌ واحدٌ من المُعالِج");
+  // الاسمُ يُوثَقُ به لأنّ القواعدَ تَمنعُ صاحبَ السجلِّ من كتابتِه، و`createdBy`
+  // لأنّها تَربطُه بالمصادقة (فحصُ (د) أعلاه).
+  const d0 = rules.indexOf("match /drivers/{driverId} {");
+  const dBlock = rules.slice(d0, rules.indexOf("\n    }\n", d0));
+  assert.ok(d0 > 0 && /request\.auth\.uid == driverId &&[\s\S]*\.hasAny\(\['name'/
+      .test(dBlock), "صاحبُ السجلِّ صارَ يَكتبُ اسمَه — والخادمُ يَضعُه في تنبيهِ الإدارة");
+});
+
 console.log(`\nnotification_trust tests: ${passed} passed`);

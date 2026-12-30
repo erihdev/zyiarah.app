@@ -31,6 +31,7 @@ const {
   DRIVER_ROLE, hasDriverRole, isActiveDriverDoc, isAssignableDriver,
   assignabilityProblem, chunk, isPoolWorkerDoc, poolSize, poolSyncPlan,
   TRANSPORT_DRIVER_ROLE, FIELD_STAFF_ROLES, isDeletableStaffAccount,
+  FIELD_NOTICE_TYPES, FIELD_NOTICE_TEXT, staffSenderTier, fieldStaffNotice,
 } = require("../drivers");
 
 const SRC = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
@@ -461,6 +462,187 @@ t("حذفُ حسابِ دخولٍ في ثلاثةِ مواضعَ معروفةٍ�
   const blk = rules.slice(rules.indexOf("match /account_deletions/{deletionId}"));
   assert.ok(/allow create: if isOwner\(deletionId\) \|\| isSuperAdmin\(\);/
       .test(blk.slice(0, 700)), "إنشاءُ طلبِ الحذفِ لصاحبِه والمديرِ العامّ");
+});
+
+// ── ما يُرسِلُه الكادرُ الميدانيُّ إلى غيرِه عبر طابورِ الإشعارات ──────────
+//
+// مُعالِجُ الطابورِ كان يَثِقُ بكلِّ دورٍ غيرِ «عميل» ثقةَ الإدارة: أيُّ مستلِمٍ،
+// وبثُّ الإدارة، وبريدٌ من نطاقِ المنشأة — بعنوانٍ ونصٍّ من اختيارِ الكاتب. وحسابُ
+// العاملةِ وسائقِ النقلِ على هاتفٍ شخصيّ، وتطبيقُهما لا يُرسِلُ إلى غيرِهما إلّا
+// نوعَين. فهذه الفحوصُ تُثبّتُ القاعدةَ نفسَها، و`notification_trust.test.js`
+// يُثبّتُ أنّ المُعالِجَ يَسألُها.
+
+const ADMIN_ROLE_NAMES = ["admin", "super_admin", "orders_manager",
+  "accountant_admin", "marketing_admin"];
+
+t("منزلةُ كاتبِ الإشعار: الميدانيُّ ليس إدارة، ولا ثقةَ حيث لم تكن", () => {
+  for (const u of [null, undefined, {}, {role: null}, {role: "client"},
+    {staff_role: "orders_manager"}, {role: "client", staff_role: "super_admin"}]) {
+    assert.strictEqual(staffSenderTier(u), "none", JSON.stringify(u));
+  }
+  for (const u of [{role: "worker"}, {role: "driver"},
+    {role: "admin", staff_role: "worker"}, {role: "admin", staff_role: "driver"},
+    {role: "worker", staff_role: ""}, {role: "driver", staff_role: null}]) {
+    assert.strictEqual(staffSenderTier(u), "field", JSON.stringify(u));
+  }
+  for (const r of ADMIN_ROLE_NAMES) {
+    assert.strictEqual(staffSenderTier({role: r}), "staff", r);
+    assert.strictEqual(staffSenderTier({role: "admin", staff_role: r}), "staff", r);
+    assert.strictEqual(staffSenderTier({role: "driver", staff_role: r}), "staff",
+        "الدورُ الفعليُّ هو الحاكم، كما في القواعد");
+  }
+  // `role` ميدانيٌّ فوقَه `staff_role: client`: القواعدُ تَعُدُّه عميلاً، فلا
+  // يَعودُ من هذا البابِ إلى ثقةِ الإدارةِ التي كانت له بـ`role` وحدَه.
+  assert.strictEqual(staffSenderTier({role: "driver", staff_role: "client"}), "none");
+  assert.strictEqual(staffSenderTier({role: "admin", staff_role: "client"}), "none");
+
+  // الخاصيّة: المنزلةُ **لا تُوسِّعُ** القاعدةَ القديمة (`role` غيرُ غائبٍ وغيرُ
+  // «عميل») على أيِّ تركيبة — تُضيّقُها فقط.
+  const vals = [undefined, null, "", "client", "worker", "driver", "Driver",
+    "staff", ...ADMIN_ROLE_NAMES];
+  for (const role of vals) {
+    for (const staffRole of vals) {
+      const oldTrusted = role != null && role !== "client";
+      const tier = staffSenderTier({role, staff_role: staffRole});
+      if (!oldTrusted) assert.strictEqual(tier, "none", `${role}/${staffRole}`);
+      const effective = staffRole || role;
+      if (FIELD_STAFF_ROLES.includes(effective)) {
+        assert.notStrictEqual(tier, "staff", `${role}/${staffRole} ميدانيٌّ بثقةِ إدارة`);
+      }
+    }
+  }
+});
+
+t("إشعارُ الكادرِ إلى العميلة: «السائق يقترب» لعميلةِ طلبِه هو، بنصِّ الخادم", () => {
+  const order = {client_id: "c1", driver_id: "w1", worker_ids: ["w1", "w2"]};
+  const near = (o) => fieldStaffNotice({
+    senderUid: "w1", toUid: "c1", type: "driver_near", data: {orderId: "o1"},
+    order, ...o,
+  });
+  const good = {
+    title: FIELD_NOTICE_TEXT.nearTitle, body: FIELD_NOTICE_TEXT.nearBody,
+    data: {orderId: "o1"},
+  };
+  assert.deepStrictEqual(near({}), good);
+  assert.deepStrictEqual(near({senderUid: "w2"}), good, "كلُّ الفريقِ لا أوّلُه فقط");
+  assert.deepStrictEqual(near({order: {client_id: "c1", driver_id: "w1"}}), good,
+      "طلبٌ قديمٌ بلا worker_ids");
+
+  assert.strictEqual(near({senderUid: "w9"}), null, "ليس على الطلب");
+  assert.strictEqual(near({toUid: "c2"}), null, "ليست عميلةَ الطلب");
+  assert.strictEqual(near({toUid: "w1"}), null);
+  assert.strictEqual(near({order: null}), null, "طلبٌ لا وجودَ له");
+  assert.strictEqual(near({order: {client_id: "c1"}}), null, "طلبٌ بلا مُسنَدٍ إليه");
+  for (const data of [null, undefined, {}, {orderId: ""}, {orderId: 7}, "o1"]) {
+    assert.strictEqual(near({data}), null, `data=${JSON.stringify(data)}`);
+  }
+  for (const senderUid of ["", null, undefined, 5]) {
+    assert.strictEqual(near({senderUid}), null);
+  }
+  for (const type of ["order_update", "hybrid", "email", "support_reply",
+    "store_update", "admin_driver_update", "", null, undefined]) {
+    assert.strictEqual(near({type}), null, `type=${type}`);
+  }
+
+  // صياغةُ المُرسِلِ لا تَدخلُ الدالّةَ أصلاً — وما زادَ في بياناتِه لا يَخرج.
+  assert.deepStrictEqual(fieldStaffNotice({
+    senderUid: "w1", toUid: "c1", type: "driver_near", order,
+    title: "ادفعي الآن https://evil.example", body: "<a href=\"x\">اضغطي</a>",
+    data: {orderId: "o1", url: "https://evil.example", title: "x", code: "9"},
+  }), good);
+});
+
+t("إشعارُ الكادرِ إلى الإدارة: «تحديث ميداني» بحالةٍ معروفة، بنصِّ الخادم", () => {
+  const adm = (o) => fieldStaffNotice({
+    senderUid: "w1", toUid: "ADMIN_BROADCAST", type: "admin_driver_update",
+    data: {status: "completed", code: "ZY-10"}, senderName: "سارة", ...o,
+  });
+  assert.deepStrictEqual(adm({}), {
+    title: FIELD_NOTICE_TEXT.adminTitle,
+    body: "السائق سارة أتم المهمة ✨ للطلب #ZY-10.",
+    data: {code: "ZY-10", status: "completed", driver: "سارة"},
+  });
+  for (const [status, phrase] of Object.entries(FIELD_NOTICE_TEXT.adminActions)) {
+    assert.ok(adm({data: {status, code: "1"}}).body.includes(phrase), status);
+  }
+  for (const status of ["", "cancelled", "__proto__", "constructor", "toString",
+    "hasOwnProperty", undefined, null, 5, {}]) {
+    assert.strictEqual(adm({data: {status, code: "1"}}), null, `status=${String(status)}`);
+  }
+  // بثُّ الإدارةِ من الكادر نوعٌ واحد: لا «طلب جديد» ولا «تم الدفع» ولا بريد.
+  for (const type of ["new_order_admin", "admin_order_alert", "new_store_order_admin",
+    "new_maintenance_admin", "new_contract_admin", "hybrid", "email", "driver_near",
+    "order_update", "", null, undefined]) {
+    assert.strictEqual(adm({type}), null, `type=${type}`);
+  }
+  assert.strictEqual(adm({senderUid: ""}), null);
+
+  // الرمزُ حروفٌ وأرقامٌ فقط، والاسمُ من سجلِّ الكادر — فلا رابطَ ولا وسمَ يَعبُر.
+  const dirty = adm({
+    data: {status: "accepted", code: "12 <a href=\"https://evil.example/x\">اضغط</a>"},
+    title: "تنبيه أمني", body: "سجّل دخولك من https://evil.example",
+  });
+  assert.strictEqual(dirty.title, FIELD_NOTICE_TEXT.adminTitle);
+  assert.ok(/^[0-9A-Za-z_-]*$/.test(dirty.data.code), dirty.data.code);
+  assert.ok(!/[<>"]|https?:|\/\//.test(dirty.body), dirty.body);
+  assert.deepStrictEqual(Object.keys(dirty.data).sort(), ["code", "driver", "status"]);
+  assert.strictEqual(adm({data: {status: "accepted", code: "A".repeat(500)}}).data.code.length, 40);
+  assert.strictEqual(adm({senderName: "ن".repeat(500)}).data.driver.length, 40);
+  assert.strictEqual(adm({senderName: "  سارة \n  أحمد  "}).data.driver, "سارة أحمد");
+  for (const senderName of [null, undefined, 7, {}, ""]) {
+    assert.ok(adm({senderName}).body.startsWith("السائق — "), String(senderName));
+  }
+  assert.ok(adm({data: {status: "started"}}).body.endsWith("للطلب #—."));
+});
+
+t("نوعا الكادرِ الميدانيِّ ونصوصُهما هي ما يَكتبُه التطبيقُ — عقدٌ واحد", () => {
+  const root = path.join(__dirname, "..", "..");
+  const stripDart = (src) => src.split("\n")
+      .filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  const dash = stripDart(fs.readFileSync(
+      path.join(root, "lib/screens/driver_dashboard.dart"), "utf8"));
+  const svc = stripDart(fs.readFileSync(
+      path.join(root, "lib/services/zyiarah_messaging_service.dart"), "utf8"));
+
+  // (١) كلُّ ما تُناديه شاشةُ الكادرِ من خدمةِ الإشعارات — **مجموعةً كاملة**.
+  // مُنادًى رابعٌ يَعني نوعاً ثالثاً يَرفضُه الخادمُ بصمت (`refused_untrusted_sender`)
+  // ما لم يُضَفْ إلى `fieldStaffNotice`: فالفحصُ يَفشلُ هنا قبلَ أن يَضيعَ هناك.
+  const called = new Set(
+      [...dash.matchAll(/_notificationService\s*\.\s*(\w+)\s*\(/g)].map((m) => m[1]));
+  assert.deepStrictEqual([...called].sort(),
+      ["notifyAdminOfDriverUpdate", "notifyClientOfDriverStatus", "triggerNotification"]);
+  assert.strictEqual((dash.match(/\.triggerNotification\s*\(/g) || []).length, 1,
+      "نداءٌ مباشرٌ واحدٌ من شاشةِ الكادر — «السائق يقترب»");
+
+  // (٢) «السائق يقترب»: النوعُ والبياناتُ والنصُّ.
+  const at = dash.search(/\.triggerNotification\s*\(/);
+  const call = dash.slice(at, at + 420);
+  assert.ok(call.includes(`type: '${FIELD_NOTICE_TYPES.near}'`), call);
+  assert.ok(call.includes("data: {'orderId': orderId}"), "الربطُ بالطلبِ يَحتاجُ معرّفَه");
+  assert.ok(call.includes("toUid: clientId"));
+  assert.ok(call.includes(`"${FIELD_NOTICE_TEXT.nearTitle}"`), "عنوانُ الخادمِ غيرُ عنوانِ التطبيق");
+  assert.ok(call.includes(`"${FIELD_NOTICE_TEXT.nearBody}"`), "نصُّ الخادمِ غيرُ نصِّ التطبيق");
+
+  // (٣) «تحديث ميداني»: المستلِمُ والنوعُ والعنوانُ والحالاتُ الثلاث.
+  const a0 = svc.indexOf("Future<void> notifyAdminOfDriverUpdate(");
+  const a1 = svc.indexOf("Future<void>", a0 + 10);
+  assert.ok(a0 > 0 && a1 > a0);
+  const adminFn = svc.slice(a0, a1);
+  assert.ok(adminFn.includes("toUid: 'ADMIN_BROADCAST'"));
+  assert.ok(adminFn.includes(`type: '${FIELD_NOTICE_TYPES.admin}'`));
+  assert.ok(adminFn.includes(`"${FIELD_NOTICE_TEXT.adminTitle}"`));
+  assert.ok(adminFn.includes("body: \"السائق $driverName $action للطلب #$orderCode.\""));
+  const cases = Object.fromEntries(
+      [...adminFn.matchAll(/case '(\w+)': action = "([^"]+)";/g)].map((m) => [m[1], m[2]]));
+  assert.deepStrictEqual(cases, {...FIELD_NOTICE_TEXT.adminActions});
+  assert.ok(adminFn.includes("'code': orderCode") && adminFn.includes("'status': status"));
+
+  // (٤) والثالثُ المُنادى خاملٌ: إشعارُ الحالةِ للعميلةِ يَكتبُه المُشغِّلُ الخادميّ.
+  // إن عادَ يَكتبُ لَزِمَه نوعٌ في `fieldStaffNotice`.
+  const c0 = svc.indexOf("Future<void> notifyClientOfDriverStatus(");
+  const clientFn = svc.slice(c0, svc.indexOf("Future<void>", c0 + 10));
+  assert.ok(c0 > 0 && !/triggerNotification|notification_triggers/.test(clientFn),
+      "notifyClientOfDriverStatus عادَ يَكتبُ — أضِفْ نوعَه إلى القاعدة");
 });
 
 console.log(`\ndrivers tests: ${passed} passed`);

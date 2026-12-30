@@ -25,7 +25,7 @@ const {parseKsaIso, riyadhBookingFields, riyadhLocalDate, riyadhLocalSlot,
 const coupons = require("./coupons");
 const {isAssignableDriver, assignabilityProblem, chunk, GET_ALL_CHUNK,
   POOL_WORKER_PREFIX, poolSize, poolSyncPlan,
-  isDeletableStaffAccount} = require("./drivers");
+  isDeletableStaffAccount, staffSenderTier, fieldStaffNotice} = require("./drivers");
 const moyasar = require("./moyasar_api");
 const tamara = require("./tamara_api");
 const amounts = require("./amounts");
@@ -1450,6 +1450,32 @@ function _buildTemplateFallbackHtml(title, variables) {
 // مُعالِجٌ واحدٌ للطابورَين كي لا يَفترقا: ٣٤٠ سطراً من بريدٍ وقوالبَ ومرفقاتٍ
 // وإعادةِ محاولةٍ، ونسختان منها تَنحرفان.
 // ════════════════════════════════════════════════════════════════════════
+/**
+ * إشعارُ الكادرِ الميدانيِّ إلى غيرِه **كما يَكتبُه الخادم**، أو null إن لم يكن
+ * طلبُه أحدَ نوعَيه (`drivers.fieldStaffNotice` هو الحَكَم؛ هنا القراءتانِ فقط:
+ * الطلبُ الذي سمّاه، واسمُه من سجلِّ الكادرِ الذي لا يَكتبُ صاحبُه اسمَه).
+ * @param {object} trigger مستندُ الطابورِ كما كتبَه التطبيق
+ * @return {Promise<{title: string, body: string, data: object}|null>}
+ */
+async function _fieldStaffNotice(trigger) {
+  const db = getFirestore();
+  const senderUid = String(trigger.createdBy);
+  const data = (trigger.data && typeof trigger.data === "object") ? trigger.data : {};
+  let order = null;
+  let senderName = null;
+  if (trigger.toUid === "ADMIN_BROADCAST") {
+    const d = await db.collection("drivers").doc(senderUid).get();
+    senderName = d.exists ? d.data().name : null;
+  } else if (typeof data.orderId === "string" && data.orderId &&
+      !data.orderId.includes("/")) {
+    const o = await db.collection("orders").doc(data.orderId).get();
+    order = o.exists ? o.data() : null;
+  }
+  return fieldStaffNotice({
+    senderUid, toUid: trigger.toUid, type: trigger.type, data, order, senderName,
+  });
+}
+
 const _notifQueueOpts = {secrets: ["RESEND_API_KEY"], cpu: 0.25, retry: true};
 
 // retry: إعادة المحاولة عند فشل عابر (Resend/FCM) بدل فقد الإشعار للأبد. سجلّ
@@ -1461,7 +1487,10 @@ const _processNotifQueueDoc = async (event) => {
       const trigger = snap.data();
       if (!trigger || trigger.processed === true) return;
 
-      const {toUid, title, body, type, template, data = {}, targetRoles} = trigger;
+      const {toUid, type, template, targetRoles} = trigger;
+      // `let`: طلبُ الكادرِ الميدانيِّ يُستبدَلُ نصُّه وبياناتُه بما يَكتبُه الخادم
+      // (انظر حسابَ الثقةِ أدناه) — فلا يَبلغُ غيرَه حرفٌ من صياغتِه.
+      let {title, body, data = {}} = trigger;
       const attachmentUrls = Array.isArray(trigger.attachmentUrls) ? trigger.attachmentUrls : [];
       // تنقية البريد: علامات الاتجاه (U+200F) والمسافات الملتصقة من اللصق كانت تُفشل
       // Resend بـ «Invalid to field: non-ASCII» فيضيع الترحيب/تأكيد الطلب بصمت.
@@ -1497,6 +1526,18 @@ const _processNotifQueueDoc = async (event) => {
                 .doc(String(trigger.createdBy)).get();
             const r = cu.exists ? cu.data().role : null;
             senderIsTrusted = r != null && r !== "client";
+            // SECURITY: «موظّف» كانت تَشملُ العاملةَ وسائقَ النقل بثقةِ الإدارةِ
+            // كاملةً — أيَّ مستلِمٍ وبثَّ الإدارةِ بعنوانٍ ونصٍّ من اختيارِ حسابٍ
+            // على هاتفٍ شخصيّ. تطبيقُهما لا يُرسِلُ إلى غيرِهما إلّا نوعَين
+            // (`drivers.fieldStaffNotice`)، فلا يَمرُّ سواهما، **ونصُّهما يَكتبُه
+            // الخادم**. وما عداهما يُعامَلُ معاملةَ العميل: إلى نفسِه فقط.
+            const tier = senderIsTrusted ? staffSenderTier(cu.data()) : "none";
+            if (senderIsTrusted && tier !== "staff") {
+              const notice = tier === "field" ?
+                await _fieldStaffNotice(trigger) : null;
+              senderIsTrusted = notice != null;
+              if (notice) ({title, body, data} = notice);
+            }
           } catch { senderIsTrusted = false; }
         }
         const targetsOtherUser = toUid && toUid !== "ADMIN_BROADCAST" &&
@@ -1576,9 +1617,9 @@ const _processNotifQueueDoc = async (event) => {
           console.warn(`[EMAIL] Refused relay to unregistered recipient: ${recipientEmail}`);
           await snap.ref.update({emailStatus: "refused_unregistered_recipient"});
         }
-        // SECURITY: البريد لا يُرسله إلا الخادم (createdBy='server') أو موظّف (إدارة/سائق).
+        // SECURITY: البريد لا يُرسله إلا الخادم (createdBy='server') أو الإدارة.
         // عميلٌ عادي لا مسوّغ له لإرسال بريد — يمنع تصيّداً بنطاق الشركة عبر SDK الخام.
-        // (queuePush يختم createdBy='server'؛ بريد الصيانة/الإسناد ينشئه أدمن/سائق.)
+        // (queuePush يختم createdBy='server'؛ بريد الصيانة/الإسناد ينشئه أدمن.)
         let emailSenderOk = true;
         if (wantsEmail) {
           const cb = trigger.createdBy;
@@ -1592,7 +1633,10 @@ const _processNotifQueueDoc = async (event) => {
               // الدورُ من السجلّ: القواعدُ تَمنعُ المالكَ من كتابةِ `role`
               // و`staff_role` (حكرٌ على المدير العام)، فهو موضعُ ثقةٍ.
               const r = cu.exists ? cu.data().role : null;
-              if (r != null && r !== "client") {
+              // والكادرُ الميدانيُّ (عاملةٌ أو سائقُ نقل) ليس إدارة: تطبيقُه لا
+              // يُرسِلُ بريداً إلى أحد، فيَقعُ في فرعِ «إلى نفسِه» كالعميل.
+              if (r != null && r !== "client" &&
+                  staffSenderTier(cu.data()) === "staff") {
                 emailSenderOk = true;
               } else {
                 // **SECURITY: بريدُ «الإرسالِ إلى نفسِه» من المصادقةِ لا من
