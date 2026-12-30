@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -18,12 +19,25 @@ import 'package:zyiarah/utils/user_facing_error.dart';
 /// يُغيّرُ شيئاً محليّاً، فما يُعرَضُ هو ما كتبَه الخادم.
 ///
 /// الموقعُ الحيُّ ليس هنا: اللوحةُ تَملكُ بثَّ الموقعِ الوحيدَ، وهذه الوحدةُ
-/// تُخبرُها أيُّ رحلةٍ تُتتبَّعُ الآن عبرَ [onTrackedRide].
+/// تُخبرُها أيُّ الرحلاتِ تُتتبَّعُ الآن عبرَ [onTrackedRides]، وتَقرأُ منها هل
+/// البثُّ حيٌّ ([locationLive]) كي لا تَدّعي البطاقةُ ما لا يَجري.
 class DriverTransportRides extends StatefulWidget {
   final String driverId;
 
-  /// معرّفُ رحلةِ الذهابِ الجاريةِ (يُرفَعُ موقعُها)، أو `null`.
-  final ValueChanged<String?> onTrackedRide;
+  /// معرّفاتُ رحلاتِ الذهابِ الجاريةِ — يُرفَعُ موقعُ **كلٍّ** منها. تُبلَّغُ عندَ
+  /// كلِّ تغيّر، وفارغةً حين يَفشلُ بثُّ «رحلاتي» أو تُزالُ هذه الوحدةُ من
+  /// الشجرة: ما لا يَراه السائقُ لا يُرفَعُ موقعُه عليه.
+  ///
+  /// قد يُنادى أثناءَ إزالةِ الوحدة (`dispose`)، فلا يَجوزُ لمُستقبِلِه أن
+  /// يُنادي `setState`.
+  final ValueChanged<Set<String>> onTrackedRides;
+
+  /// هل بثُّ الموقعِ في اللوحةِ حيٌّ الآن؟
+  final ValueListenable<bool> locationLive;
+
+  /// يُشغّلُ مسارَ إذنِ الموقعِ في اللوحة (سائقُ النقلِ لا بطاقةَ طلبٍ عندَه
+  /// تَحملُ ذلك الزرّ).
+  final VoidCallback onEnableLocation;
 
   /// قابلانِ للحقنِ في الاختبار — بلا Firebase.
   final Stream<List<FleetRideView>>? mine;
@@ -33,7 +47,9 @@ class DriverTransportRides extends StatefulWidget {
   const DriverTransportRides({
     super.key,
     required this.driverId,
-    required this.onTrackedRide,
+    required this.onTrackedRides,
+    required this.locationLive,
+    required this.onEnableLocation,
     this.mine,
     this.offered,
     this.act,
@@ -75,21 +91,28 @@ class _DriverTransportRidesState extends State<DriverTransportRides> {
               .map(_views);
 
   final Set<String> _busy = {};
-  String? _tracked;
 
-  void _reportTracked(List<FleetRideView> mine) {
-    String? id;
-    for (final r in mine) {
-      if (r.tracksLocation) {
-        id = r.id;
-        break;
-      }
-    }
-    if (id == _tracked) return;
-    _tracked = id;
+  /// ما تَقولُه «رحلاتي» الآن، وما بُلِّغت به اللوحةُ آخرَ مرّة.
+  Set<String> _tracked = const <String>{};
+  Set<String> _reported = const <String>{};
+
+  /// يُنادى من البناء، فالتبليغُ بعدَ الإطار: مُستقبِلُه قد يَفتحُ حوارَ الإذن.
+  void _reportTracked(Set<String> ids) {
+    if (setEquals(ids, _tracked)) return;
+    _tracked = ids;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onTrackedRide(_tracked);
+      if (!mounted || setEquals(_tracked, _reported)) return;
+      _reported = _tracked;
+      widget.onTrackedRides(_reported);
     });
+  }
+
+  @override
+  void dispose() {
+    // اللوحةُ تَبقى بعدَ هذه الوحدة (تَغيّرَ نوعُ الحسابِ، أو سقطَ بثُّ مستندِه)،
+    // فلو لم تُبلَّغْ لَبقيت تَرفعُ موقعَ السائقِ على رحلةٍ لم يَعُد يَراها.
+    if (_reported.isNotEmpty) widget.onTrackedRides(const <String>{});
+    super.dispose();
   }
 
   void _say(String text, {bool error = false}) {
@@ -127,6 +150,10 @@ class _DriverTransportRidesState extends State<DriverTransportRides> {
   }
 
   Future<void> _run(FleetRideView ride, String action, String done) async {
+    // يُنادى بعدَ حوارٍ مُنتظَر، والحوارُ ابنُ المُلاحِ لا ابنُ هذه الوحدة: قد
+    // تُزالُ وهو مفتوح، وتأكيدُه بعدَها لا يَجدُ حالةً يُحدِّثُها ولا شريطاً
+    // يُخبِرُ فيه — فلا يُرسَلُ شيء، والبطاقةُ حين تَعودُ تَعرضُ ما عندَ الخادم.
+    if (!mounted) return;
     setState(() => _busy.add(ride.id));
     try {
       final act = widget.act;
@@ -156,6 +183,21 @@ class _DriverTransportRidesState extends State<DriverTransportRides> {
   Future<void> _primary(FleetRideView ride) async {
     final next = ride.nextAction;
     if (next == null) return;
+    if (next.action == 'driving') {
+      // «انطلقت» لا رجعةَ فيها: الخادمُ لا يَقبلُ الاعتذارَ بعدَها، وفي الذهابِ
+      // تُبلَّغُ العميلةُ ويَبدأُ رفعُ الموقع — فضغطةٌ بالخطأ كانت تُعلِنُ لعميلةٍ
+      // فريقاً لم يَتحرّك وتَحبسُ الرحلةَ على سائقِها. («وصلت» تَبقى ضغطةً واحدة.)
+      final ok = await _confirm(
+          'تأكيد الانطلاق',
+          ride.isOutbound
+              ? 'بعد الانطلاق لا يمكنك الاعتذار عن الرحلة (يختفي زر «اعتذار»)، '
+                  'وتُبلَّغ العميلة أن الفريق في الطريق ويبدأ إرسال موقعك لها. '
+                  'هل انطلقت؟'
+              : 'بعد الانطلاق لا يمكنك الاعتذار عن الرحلة (يختفي زر «اعتذار»). '
+                  'هل انطلقت؟',
+          'نعم، انطلقت');
+      if (!ok) return;
+    }
     if (next.action == 'completed') {
       final ok = await _confirm(
           'تأكيد',
@@ -192,73 +234,108 @@ class _DriverTransportRidesState extends State<DriverTransportRides> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _section(
-          stream: _mine,
-          title: 'رحلاتي',
-          failed: 'تعذّر تحميل رحلاتك',
-          retry: () => setState(() => _mineCache = null),
-          onData: _reportTracked,
-        ),
-        _section(
-          stream: _offered,
-          title: 'رحلات متاحة',
-          failed: 'تعذّر تحميل الرحلات المتاحة',
-          retry: () => setState(() => _offeredCache = null),
-        ),
-      ],
+    // البثّانِ يُقرآنِ في موضعٍ واحد: رفضُ القواعدِ يُقالُ مرّةً ولو رُفِضَ الاثنان.
+    return StreamBuilder<List<FleetRideView>>(
+      stream: _mine,
+      builder: (context, mine) => StreamBuilder<List<FleetRideView>>(
+        stream: _offered,
+        builder: (context, offered) {
+          final mineDenied =
+              mine.hasError && fleetRideAccessDenied(mine.error);
+          final offeredDenied =
+              offered.hasError && fleetRideAccessDenied(offered.error);
+          // ما لا يُعرَضُ لا يُتتبَّع: فشلُ بثِّ «رحلاتي» يُفرِغُ المجموعة، وقبلَ
+          // أوّلِ حدثٍ لا يُبلَّغُ شيء.
+          if (mine.hasError) {
+            _reportTracked(const <String>{});
+          } else if (mine.hasData) {
+            _reportTracked(fleetTrackedRideIds(mine.data!));
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (mineDenied || offeredDenied) _deniedNotice(),
+              if (!mineDenied)
+                _section(
+                  snap: mine,
+                  title: 'رحلاتي',
+                  failed: 'تعذّر تحميل رحلاتك',
+                  retry: () => setState(() => _mineCache = null),
+                ),
+              if (!offeredDenied)
+                _section(
+                  snap: offered,
+                  title: 'رحلات متاحة',
+                  failed: 'تعذّر تحميل الرحلات المتاحة',
+                  retry: () => setState(() => _offeredCache = null),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  /// رفضُ القواعدِ ليس عطلاً عابراً: الحسابُ ليس سائقَ نقلٍ نشطاً في نظرِ
+  /// الخادم، و«إعادة المحاولة» لا تُصلِحُ ذلك — فلا تُعرَض، ويُقالُ ما يَنفع.
+  Widget _deniedNotice() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.block_outlined, size: 18, color: Color(0xFFB91C1C)),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text('حسابك غير مفعَّل كسائق نقل — راجع الإدارة',
+                style: GoogleFonts.tajawal(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: const Color(0xFFB91C1C))),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _section({
-    required Stream<List<FleetRideView>> stream,
+    required AsyncSnapshot<List<FleetRideView>> snap,
     required String title,
     required String failed,
     required VoidCallback retry,
-    void Function(List<FleetRideView>)? onData,
   }) {
-    return StreamBuilder<List<FleetRideView>>(
-      stream: stream,
-      builder: (context, snap) {
-        // الفشلُ لا يُقرأُ «لا رحلات»: سطرٌ بسببِه وإعادة.
-        if (snap.hasError) {
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 16),
-            child: Row(
-              children: [
-                const Icon(Icons.error_outline,
-                    size: 18, color: Color(0xFFB45309)),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(failed,
-                      style: GoogleFonts.tajawal(
-                          fontSize: 12, color: const Color(0xFF92400E))),
-                ),
-                TextButton(
-                    onPressed: retry, child: const Text('إعادة المحاولة')),
-              ],
-            ),
-          );
-        }
-        final rides = snap.data ?? const <FleetRideView>[];
-        if (snap.hasData) onData?.call(rides);
-        if (rides.isEmpty) return const SizedBox.shrink();
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('$title (${rides.length})',
+    // الفشلُ لا يُقرأُ «لا رحلات»: سطرٌ بسببِه وإعادة.
+    if (snap.hasError) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline, size: 18, color: Color(0xFFB45309)),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(failed,
                   style: GoogleFonts.tajawal(
-                      fontWeight: FontWeight.w900, fontSize: 17)),
-              const SizedBox(height: 10),
-              for (final r in rides) _card(r),
-            ],
-          ),
-        );
-      },
+                      fontSize: 12, color: const Color(0xFF92400E))),
+            ),
+            TextButton(onPressed: retry, child: const Text('إعادة المحاولة')),
+          ],
+        ),
+      );
+    }
+    final rides = snap.data ?? const <FleetRideView>[];
+    if (rides.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('$title (${rides.length})',
+              style: GoogleFonts.tajawal(
+                  fontWeight: FontWeight.w900, fontSize: 17)),
+          const SizedBox(height: 10),
+          for (final r in rides) _card(r),
+        ],
+      ),
     );
   }
 
@@ -333,12 +410,10 @@ class _DriverTransportRidesState extends State<DriverTransportRides> {
                   style: GoogleFonts.tajawal(fontSize: 13)),
             ),
           if (r.tracksLocation)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                  'موقعك يظهر للعميلة الآن — أبقِ التطبيق مفتوحاً حتى تصل.',
-                  style: GoogleFonts.tajawal(
-                      fontSize: 11, color: const Color(0xFF92400E))),
+            ValueListenableBuilder<bool>(
+              valueListenable: widget.locationLive,
+              builder: (context, live, _) =>
+                  live ? _locationShared() : _locationNotShared(),
             ),
           const SizedBox(height: 10),
           Wrap(
@@ -381,6 +456,41 @@ class _DriverTransportRidesState extends State<DriverTransportRides> {
                       foregroundColor: Colors.white),
                 ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _locationShared() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text('موقعك يظهر للعميلة الآن — أبقِ التطبيق مفتوحاً حتى تصل.',
+          style: GoogleFonts.tajawal(
+              fontSize: 11, color: const Color(0xFF92400E))),
+    );
+  }
+
+  /// الرحلةُ «في الطريق» والبثُّ ليس حيّاً (إذنٌ لم يُمنَح أو سُحِب): الجملةُ
+  /// أعلاه كانت تُقالُ على كلِّ حال، فيَطمئنُّ السائقُ ولا موقعَ يُرسَل. الآن
+  /// يُقالُ ما يَجري، ومعه الزرُّ الذي يُصلِحُه. والنصُّ لا يَقولُ إنّ العميلةَ
+  /// «لا تَراه»: خريطتُها قد تَعرضُ آخرَ موقعٍ وصلَ قبلَ الانقطاع، والصادقُ
+  /// في كلِّ حالٍ أنّها لا تَعرضُ مكانَه الحاليّ.
+  Widget _locationNotShared() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('موقعك لا يُرسَل الآن، فخريطة العميلة لا تُظهر مكانك الحالي.',
+              style: GoogleFonts.tajawal(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: const Color(0xFFB91C1C))),
+          TextButton.icon(
+            onPressed: widget.onEnableLocation,
+            icon: const Icon(Icons.my_location, size: 18),
+            label: const Text('تفعيل الموقع'),
           ),
         ],
       ),

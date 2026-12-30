@@ -55,11 +55,19 @@ class TransportSettingsResult {
 ///   بعد» (مقبولٌ ما دام النقلُ مُطفأً؛ وعندَ التفعيلِ مرفوض، لأنّ الخادمَ
 ///   سيَكتبُ `failed` على كلِّ طلبٍ بسببِ «لا موقعَ مقرٍّ»).
 /// - `leadMinutes`: فارغٌ ⇒ الافتراضيّ؛ غيرُ رقمٍ أو صفرٌ ⇒ مرفوض.
-/// - `baseUrl`: مع مواصلات وعندَ التفعيلِ مطلوبٌ ويَبدأُ بـ`https://` متى كانت
-///   مواصلات هي الناقلَ الوحيد؛ مع «سائقو المؤسّسةِ أوّلاً» يَجوزُ فارغاً
-///   (فلا تحويلَ آليّاً حتى يُكتَب) ولا يَجوزُ مكتوباً خطأً؛ ومع «سائقو
-///   المؤسّسةِ فقط» لا يُسأَلُ عنه.
-/// - `ownAcceptMinutes`: فارغٌ ⇒ الافتراضيّ؛ غيرُ رقمٍ أو خارجَ 1..1440 ⇒ مرفوض.
+/// - `baseUrl`: مع مواصلات وعندَ التفعيلِ **كلُّ عنوانٍ مكتوبٍ يَبدأُ
+///   بـ`https://` تحتَ كلِّ سياسة** — فالعنوانُ يُخزَّنُ كما كُتِبَ ويَقرؤه
+///   الخادمُ عندَ أوّلِ تحويلٍ إلى مواصلات، ولو كانت السياسةُ «سائقو
+///   المؤسّسةِ فقط» (زرُّ «حوّلها إلى مواصلات» في تفاصيلِ الطلبِ قائمٌ تحتَها
+///   أيضاً). والفراغُ قرارٌ حيثُ الشريكُ اختياريّ («سائقو المؤسّسةِ أوّلاً»
+///   و«سائقو المؤسّسةِ فقط»: لا تحويلَ إلى مواصلات حتى يُكتَب)، وخطأٌ متى
+///   كانت مواصلات هي الناقلَ الوحيد.
+/// - `ownAcceptMinutes`: يُفحَصُ **حيثُ يُستعمَلُ وحدَه** — أي تحتَ كلِّ سياسةٍ
+///   غيرِ «مواصلات فقط»: فارغٌ ⇒ الافتراضيّ، وغيرُ رقمٍ أو خارجَ 1..1440 ⇒
+///   مرفوضٌ باسمِه. أمّا تحتَ «مواصلات فقط» فالحقلُ **مخفيٌّ في المحرِّر**
+///   ولا يَقرؤه شيء، فقيمةٌ قديمةٌ لا تَصلُحُ فيه كانت تَحجبُ حفظَ الإعداداتِ
+///   كلِّها برسالةٍ عن حقلٍ لا يُرى؛ فتَعودُ إلى الافتراضيِّ هناك، والصالحةُ
+///   تُحفَظُ كما هي كي لا تَضيعَ عندَ العودةِ إلى سياسةٍ تَستعملُها.
 TransportSettingsResult transportSettingsPayload({
   required bool enabled,
   required String provider,
@@ -77,9 +85,18 @@ TransportSettingsResult transportSettingsPayload({
   if (!kTransportDispatchPolicies.contains(dispatchPolicy)) {
     return const TransportSettingsResult._(error: 'سياسة الإسناد غير معروفة');
   }
-  final ownMinutes = optionalInt(ownAcceptMinutes,
+  final ownTyped = optionalInt(ownAcceptMinutes,
       whenEmpty: kTransportDefaultOwnAcceptMinutes);
-  if (ownMinutes == null || ownMinutes < 1 || ownMinutes > 1440) {
+  final ownTypedValid =
+      ownTyped != null && ownTyped >= 1 && ownTyped <= 1440;
+  final int ownMinutes;
+  if (ownTypedValid) {
+    ownMinutes = ownTyped;
+  } else if (dispatchPolicy == 'partner_only') {
+    // الحقلُ مخفيٌّ تحتَ هذه السياسةِ ولا يَقرؤه شيء: لا يُحاسَبُ المحرِّرُ
+    // على ما لا يَراه.
+    ownMinutes = kTransportDefaultOwnAcceptMinutes;
+  } else {
     return const TransportSettingsResult._(
         error: 'مهلة قبول سائق المؤسسة يجب أن تكون بين دقيقة و1440 دقيقة');
   }
@@ -108,19 +125,19 @@ TransportSettingsResult transportSettingsPayload({
         error: 'مهلة الانطلاق يجب أن تكون عدد دقائق أكبر من صفر');
   }
   final url = baseUrl.trim();
-  final partnerNeedsUrl = enabled && provider == 'mowasalat';
-  if (partnerNeedsUrl &&
-      dispatchPolicy == 'partner_only' &&
-      !url.startsWith('https://')) {
-    return const TransportSettingsResult._(
-        error: 'عنوان واجهة مواصلات مطلوب ويبدأ بـ https://');
-  }
-  if (partnerNeedsUrl &&
-      dispatchPolicy == 'own_first' &&
-      url.isNotEmpty &&
-      !url.startsWith('https://')) {
-    return const TransportSettingsResult._(
-        error: 'عنوان واجهة مواصلات يبدأ بـ https:// أو يُترك فارغاً');
+  if (enabled && provider == 'mowasalat') {
+    final partnerIsOptional = dispatchPolicy != 'partner_only';
+    if (url.isEmpty) {
+      if (!partnerIsOptional) {
+        return const TransportSettingsResult._(
+            error: 'عنوان واجهة مواصلات مطلوب ويبدأ بـ https://');
+      }
+    } else if (!url.startsWith('https://')) {
+      return TransportSettingsResult._(
+          error: partnerIsOptional
+              ? 'عنوان واجهة مواصلات يبدأ بـ https:// أو يُترك فارغاً'
+              : 'عنوان واجهة مواصلات مطلوب ويبدأ بـ https://');
+    }
   }
   return TransportSettingsResult._(payload: {
     'enabled': enabled,

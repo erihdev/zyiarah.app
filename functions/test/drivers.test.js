@@ -96,13 +96,17 @@ t("سبب الرفض يقول للأدمن ما العمل — لا رفضاً �
   assert.match(assignabilityProblem(null, null), /غير موجود/);
   assert.match(assignabilityProblem({is_active: false}, {role: "worker"}), /غير نشط/);
   // المسار اليدوي يحتاج أن يميّز الحالتين: مستندٌ بلا حساب ≠ حسابٌ بدور آخر،
-  // والعلاج مختلف (أنشئ حساباً / صحّح التصنيف).
+  // والعلاج مختلف (أنشئ حساباً / أنشئ حساباً جديداً بالتصنيف الصحيح).
   const noAccount = assignabilityProblem({}, null);
   assert.match(noAccount, /بلا حساب في النظام/);
   assert.match(noAccount, /إضافة كادر/, "يسمّي الإجراء");
   const wrongRole = assignabilityProblem({}, {role: "driver"});
   assert.match(wrongRole, /ليس كادر تنظيف/);
   assert.notStrictEqual(noAccount, wrongRole, "سببان مختلفان لعلاجين مختلفين");
+  // التصنيفُ يُثبَّتُ عند إنشاء الحساب (سائقُ النقلِ نوعٌ **و** دور — `fleet.test.js` (أ٣))،
+  // فالرسالةُ لا تُرسلُ الأدمنَ إلى تعديلٍ لم يَعُد موجوداً في شاشة الكادر.
+  assert.match(wrongRole, /حساباً جديداً بالتصنيف الصحيح/);
+  assert.doesNotMatch(wrongRole, /صحّح تصنيفه/);
 });
 
 t("chunk يقسّم ولا يفقد عنصراً، ويحتمل الفراغ", () => {

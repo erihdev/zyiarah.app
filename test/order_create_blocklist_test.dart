@@ -71,6 +71,16 @@ const Map<String, String> _notAnOrderFlag = {
   'alerted': 'حقلُ transport_rides (fleet.js) — كتابتُها للخادمِ وحدَه '
       'بالقواعد، ومفتاحُ عائدِ sweepRides',
   'late_alerted': 'حقلُ transport_rides (fleet.js) — كتابتُها للخادمِ وحدَه',
+  // وأربعةٌ من الجنسِ نفسِه: أعلامُ «نُبِّهَ مرّةً» على رحلةِ سائقِ المؤسّسة،
+  // يَكتبُها `sweepRides` وحدَه — والمجموعةُ `allow write: if false`.
+  'driver_alerted': 'حقلُ transport_rides (fleet.js) — سائقُ الرحلةِ لم يَعُد '
+      'حسابُه نشطاً ونُبِّهت الإدارة',
+  'stuck_alerted': 'حقلُ transport_rides (fleet.js) — رحلةٌ جاريةٌ طالت '
+      'ونُبِّهت الإدارة',
+  'handover_alerted': 'حقلُ transport_rides (fleet.js) — تأخّرَ تحويلُها إلى '
+      'الشريكِ وسيُعادُ آليّاً',
+  'handover_failed': 'حقلُ transport_rides (fleet.js) — تعذّرَ تحويلُها إلى '
+      'الشريكِ ولن يُعادَ آليّاً',
   'is_available': 'حقلُ drivers (حالةُ اتصالِ السائقِ نفسِه)',
   'is_active': 'حقلُ drivers — syncWorkerPool يُفعّلُ/يُوقِفُ العاملاتِ المُجسَّدة',
   'pool': 'حقلُ drivers — علَمُ العاملةِ المُجسَّدةِ من العدد (syncWorkerPool)',

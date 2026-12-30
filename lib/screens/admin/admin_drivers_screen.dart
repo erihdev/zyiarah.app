@@ -12,6 +12,7 @@ import 'package:zyiarah/utils/net_timeout.dart';
 import 'package:zyiarah/utils/driver_activation.dart';
 import 'package:zyiarah/utils/driver_rating.dart';
 import 'package:zyiarah/utils/catalog_number.dart';
+import 'package:zyiarah/utils/transport_ride.dart';
 
 class AdminDriversScreen extends StatefulWidget {
   const AdminDriversScreen({super.key});
@@ -93,7 +94,16 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
 
     // سائقو المؤسسة عادوا (2026-12-25) سائقي نقلٍ للعاملاتِ بجانبِ مواصلات:
     // 'driver' تُعرَضُ عليه رحلاتُ النقلِ، و'worker' كادرُ تنظيفٍ تُسنَدُ إليه الطلبات.
-    String type = docId == null ? 'worker' : (currentData?['type'] ?? 'driver');
+    //
+    // **والتصنيفُ يُحدَّدُ عندَ إنشاءِ الحسابِ وحدَه.** `createAccountViaAdmin`
+    // يَكتبُه ثلاثةَ حقولٍ معاً عندَ الإنشاء (`users.role` و`drivers.role`
+    // و`drivers.type`)، والخادمُ والقواعدُ يَقرآنِ الدورَ والنوعَ معاً. وهذا
+    // المحرِّرُ كان يُعيدُ كتابةَ الأخيرِ وحدَه عندَ كلِّ حفظ: الشارةُ والعدّادُ
+    // يَقولانِ «سائق نقل» والخادمُ لا يَرى سائقاً. فـ`type` قيمةُ قائمةِ الإنشاءِ
+    // لا غير، و`storedType` المخزَّنُ عندَ التعديل — يُعرَضُ ولا يُكتَب، ويُقرأُ
+    // قراءةً صارمة: الغائبُ «غير مصنَّف» لا سائقٌ مُفترَض.
+    String type = 'worker';
+    final StaffTypeView storedType = StaffTypeView.of(currentData?['type']);
     String? photoUrl = currentData?['photo_url'];
     Uint8List? selectedImageBytes;
     bool isSaving = false;
@@ -303,22 +313,46 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                             ),
                           ),
                           
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                            decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.grey.shade200)),
-                            child: DropdownButtonFormField<String>(
-                              // ignore: deprecated_member_use
-                              value: type,
-                              items: const [
-                                DropdownMenuItem(value: 'driver', child: Text("سائق نقل (ينقل العاملات)")),
-                                DropdownMenuItem(value: 'worker', child: Text("كادر تنظيف (Cleaning)")),
-                              ],
-                              onChanged: isSaving ? null : (val) {
-                                if (val != null) setDialogState(() => type = val);
-                              },
-                              decoration: const InputDecoration(border: InputBorder.none, labelText: "تصنيف الموظف"),
+                          // القائمةُ للإنشاءِ وحدَه، والتعديلُ يَعرضُ المخزَّنَ للقراءة.
+                          if (docId == null)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.grey.shade200)),
+                              child: DropdownButtonFormField<String>(
+                                // ignore: deprecated_member_use
+                                value: type,
+                                items: const [
+                                  DropdownMenuItem(value: 'driver', child: Text("سائق نقل (ينقل العاملات)")),
+                                  DropdownMenuItem(value: 'worker', child: Text("كادر تنظيف (Cleaning)")),
+                                ],
+                                onChanged: isSaving ? null : (val) {
+                                  if (val != null) setDialogState(() => type = val);
+                                },
+                                decoration: const InputDecoration(border: InputBorder.none, labelText: "تصنيف الموظف"),
+                              ),
+                            )
+                          else
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.grey.shade200)),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text("تصنيف الموظف", style: GoogleFonts.tajawal(color: Colors.grey[600], fontSize: 12)),
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Icon(storedType.icon, size: 18, color: storedType.ink),
+                                      const SizedBox(width: 8),
+                                      Text(storedType.label, style: GoogleFonts.tajawal(color: storedType.ink, fontSize: 15, fontWeight: FontWeight.bold)),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text("يُحدَّد التصنيف عند إنشاء الحساب، وتصنيف مختلف يلزمه حساب جديد.", style: GoogleFonts.tajawal(color: Colors.grey[600], fontSize: 11)),
+                                ],
+                              ),
                             ),
-                          ),
                           const SizedBox(height: 20),
                           
                           Row(
@@ -334,7 +368,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                           
                           // (قرار المالك، 2026-09-16) لا حقل مركبة: المركبات مركبات
                           // المؤسسة لا السائق — بقيت رخصة القيادة لأنها صفة الشخص.
-                          if (type == 'driver') ...[
+                          if (docId == null ? type == 'driver' : !storedType.isWorker) ...[
                             _buildLuxuryField(controller: licenseCtrl, label: "رقم رخصة القيادة", icon: Icons.checklist_rtl_rounded, enabled: !isSaving),
                           ],
                           const SizedBox(height: 20),
@@ -401,11 +435,13 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                                     }
 
                                     if (docId != null) {
+                                      // لا تصنيفَ في هذا الفرع: يُحدَّدُ عندَ الإنشاءِ
+                                      // وحدَه (انظر أعلى الحوار)، فلا يُكتَبُ هنا ولا
+                                      // في سجلِّ التدقيق.
                                       final data = {
                                         'name': name,
                                         'phone': phoneCtrl.text.trim(),
                                         'license_info': licenseCtrl.text.trim(),
-                                        'type': type,
                                         'nationality': nationalityCtrl.text.trim(),
                                         'id_number': idNumberCtrl.text.trim(),
                                         'id_expiry': idExpiryCtrl.text.trim(),
@@ -421,7 +457,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
 
                                       await _audit.logAction(
                                         action: ZyiarahAuditService.actionUpdateDriver,
-                                        details: {'name': name, 'type': type},
+                                        details: {'name': name},
                                         targetId: docId,
                                       );
                                     } else {
@@ -606,8 +642,9 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
 
   Map<String, int> _calculateQuickStats(List<DocumentSnapshot> docs) {
     int total = docs.length;
-    int drivers = docs.where((d) => (d.data() as Map)['type'] == 'driver').length;
-    int workers = docs.where((d) => (d.data() as Map)['type'] == 'worker').length;
+    // القارئُ نفسُه الذي يُسمّي الشارة — فلا يَعُدُّ الرأسُ ما لا تَقولُه البطاقات.
+    int drivers = docs.where((d) => StaffTypeView.of((d.data() as Map)['type']).isDriver).length;
+    int workers = docs.where((d) => StaffTypeView.of((d.data() as Map)['type']).isWorker).length;
     int active = docs.where((d) => (d.data() as Map)['is_active'] ?? true).length;
     
     return {'total': total, 'drivers': drivers, 'workers': workers, 'active': active};
@@ -626,7 +663,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
           _buildMinimalStatCard("الإجمالي", stats['total'].toString(), Colors.blueAccent),
-          _buildMinimalStatCard("سائقون سابقون", stats['drivers'].toString(), Colors.orangeAccent),
+          _buildMinimalStatCard("سائقو النقل", stats['drivers'].toString(), Colors.orangeAccent),
           _buildMinimalStatCard("كوادر تنظيف", stats['workers'].toString(), Colors.pinkAccent),
           _buildMinimalStatCard("نشط حالياً", stats['active'].toString(), Colors.greenAccent),
         ],
@@ -657,7 +694,9 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
   }
 
   Widget _buildPremiumDriverCard(String docId, Map<String, dynamic> driver) {
-    final bool isWorker = (driver['type'] ?? 'driver') == 'worker';
+    // قراءةٌ صارمةٌ للمخزَّن: مستندٌ بلا تصنيفٍ «غير مصنَّف» بلونٍ محايد، لا
+    // «سائق نقل» مُفترَض.
+    final StaffTypeView staff = StaffTypeView.of(driver['type']);
     final bool isActive = driver['is_active'] ?? true;
 
     return Container(
@@ -684,7 +723,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                       padding: const EdgeInsets.all(3),
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        border: Border.all(color: (isWorker ? Colors.pinkAccent : Colors.orangeAccent).withValues(alpha: 0.2), width: 2),
+                        border: Border.all(color: staff.accent.withValues(alpha: 0.2), width: 2),
                       ),
                       child: CircleAvatar(
                         radius: 28,
@@ -693,7 +732,7 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                         backgroundImage: (driver['photo_url'] as String?)?.isNotEmpty == true ? NetworkImage(driver['photo_url']) : null,
                         child: (driver['photo_url'] as String?)?.isNotEmpty == true
                           ? null
-                          : Icon(isWorker ? Icons.cleaning_services_rounded : Icons.local_shipping_rounded, color: Colors.grey[400]),
+                          : Icon(staff.icon, color: Colors.grey[400]),
                       ),
                     ),
                     Container(
@@ -724,12 +763,12 @@ class _AdminDriversScreenState extends State<AdminDriversScreen> {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                         decoration: BoxDecoration(
-                          color: (isWorker ? Colors.pinkAccent : Colors.orangeAccent).withValues(alpha: 0.1),
+                          color: staff.accent.withValues(alpha: 0.1),
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          isWorker ? "كادر تنظيف" : "سائق نقل",
-                          style: GoogleFonts.tajawal(color: isWorker ? Colors.pink : Colors.orange[800], fontSize: 10, fontWeight: FontWeight.bold),
+                          staff.label,
+                          style: GoogleFonts.tajawal(color: staff.ink, fontSize: 10, fontWeight: FontWeight.bold),
                         ),
                       ),
                       const SizedBox(height: 6),

@@ -7,10 +7,20 @@
 /// الكتابةَ المباشرة.
 ///
 /// هذه الوحدةُ **قراءةٌ صِرفة** بلا Firebase في منطقِها (سوى نوعَي الطابعِ
-/// والنقطة)، فتُختبَرُ مباشرةً وتُقابَلُ بجدولِ الانتقالاتِ في الخادم.
+/// والنقطةِ ونوعِ خطأِ القواعد)، فتُختبَرُ مباشرةً وتُقابَلُ بجدولِ الانتقالاتِ
+/// في الخادم. ومعها قراراتُ بثِّ الموقعِ التي لا تُختبَرُ في اللوحةِ نفسِها
+/// (اللوحةُ لا تُبنى بلا Firebase): متى يُرفَعُ موقعُ رحلة، وأيُّ الرحلاتِ
+/// تُتتبَّع، وما يُفعَلُ ببثِّ الموقعِ حين تَتغيّرُ تلك المجموعة، ومتى يُعَدُّ
+/// البثُّ ميّتاً بعدَ خطأٍ فيه (من `geolocator` أنواعُ الخطأِ والإذنِ وحدَها؛
+/// سؤالُ الجهازِ مُعامَلٌ يُحقَن، فلا قناةَ منصّةٍ هنا).
 library;
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:geolocator/geolocator.dart'
+    show
+        LocationPermission,
+        LocationServiceDisabledException,
+        PermissionDeniedException;
 
 /// حالاتُ الرحلةِ التي هي بيدِ سائقِها — مرآةُ ما يَقبلُه `FROM` في الخادم.
 const List<String> kFleetMineStatuses = ['accepted', 'driving', 'arrived'];
@@ -160,4 +170,154 @@ List<FleetRideView> sortFleetRides(Iterable<FleetRideView> rides) {
     return x.compareTo(y);
   });
   return list;
+}
+
+/// معرّفاتُ الرحلاتِ التي يُرفَعُ موقعُها الآن — **كلُّها** لا أوّلُها: قد
+/// تَكونُ للسائقِ أكثرُ من رحلةِ ذهابٍ «في الطريق» معاً، وكانت اللوحةُ تُبلَّغُ
+/// بأُولاها وحدَها فلا يُرفَعُ موقعٌ على البقيّة.
+Set<String> fleetTrackedRideIds(Iterable<FleetRideView> mine) => {
+      for (final r in mine)
+        if (r.tracksLocation) r.id,
+    };
+
+/// أقلُّ فاصلٍ بينَ رفعَين لموقعِ الرحلةِ الواحدة. الخادمُ قد يَتجاهلُ (ويُجيبُ
+/// بالنجاح) ما يَصلُه أسرعَ من نحوِ عشرِ ثوانٍ عن الرحلةِ نفسِها، فما دونَ
+/// ذلك نداءٌ ضائع — ولا يَنزلُ هذا الثابتُ عن تلك النافذة.
+const Duration kFleetLocationMinInterval = Duration(seconds: 15);
+
+/// هل حانَ رفعُ موقعِ رحلةٍ رُفِعَ آخرَ مرّةٍ في [lastSent]؟ الساعةُ مُعامَلٌ
+/// لا `DateTime.now()` في الداخل، فتُختبَرُ الحدودُ بلا انتظار.
+bool fleetLocationDue(DateTime? lastSent, DateTime now) {
+  if (lastSent == null) return true;
+  final gap = now.difference(lastSent);
+  // ساعةُ الجهازِ رجعت إلى الوراء (مزامنةٌ أو ضبطٌ يدويّ): لا يُحبَسُ الرفعُ
+  // حتى تَلحقَ الساعةُ بطابعٍ صارَ في المستقبل.
+  return gap.isNegative || gap >= kFleetLocationMinInterval;
+}
+
+/// ساعةٌ **لكلِّ رحلة**: ساعةٌ واحدةٌ مشتركةٌ تَجعلُ رحلةً تَحبسُ رفعَ الأخرى.
+class FleetLocationThrottle {
+  final Map<String, DateTime> _sentAt = {};
+
+  /// ما حانَ رفعُه من [rideIds] عندَ [now] — ويُسجَّلُ مرفوعاً في اللحظةِ
+  /// نفسِها، فنداءٌ تالٍ قبلَ انقضاءِ الفاصلِ لا يُعيدُه.
+  List<String> takeDue(Iterable<String> rideIds, DateTime now) {
+    final due = [
+      for (final id in rideIds)
+        if (fleetLocationDue(_sentAt[id], now)) id,
+    ];
+    for (final id in due) {
+      _sentAt[id] = now;
+    }
+    return due;
+  }
+
+  /// يَنسى ما خرجَ من التتبّع، فرحلةٌ تَعودُ إليه تُرفَعُ بلا انتظار.
+  void retainOnly(Set<String> rideIds) =>
+      _sentAt.removeWhere((id, _) => !rideIds.contains(id));
+}
+
+/// هل رفضت القواعدُ قراءةَ الرحلات؟ يُفصَلُ عن بقيّةِ أعطالِ البثّ (مهلةٌ،
+/// انقطاع) لأنّ علاجَه عندَ الإدارةِ لا في «إعادة المحاولة»: الحسابُ ليس
+/// سائقَ نقلٍ نشطاً في نظرِ الخادم.
+bool fleetRideAccessDenied(Object? error) =>
+    error is FirebaseException && error.code == 'permission-denied';
+
+/// ما تَفعلُه اللوحةُ ببثِّ الموقعِ حين تَتغيّرُ مجموعةُ الرحلاتِ المُتتبَّعة.
+enum FleetTrackingStep {
+  /// لا شيء يَتغيّر.
+  none,
+
+  /// رحلةٌ تُتتبَّعُ والبثُّ حيّ: يُبدَّلُ إلى وضعِ التتبّع.
+  track,
+
+  /// لا رحلةَ ولا مهمّة والبثُّ حيّ: يَعودُ إلى الوضعِ الخفيف.
+  light,
+
+  /// رحلةٌ تُتتبَّعُ ولا بثَّ حيّ: مسارُ الإذنِ، لا بدءٌ أعمى.
+  askPermission,
+}
+
+/// بدءُ البثِّ بلا إذنٍ يُنتِجُ اشتراكاً ميّتاً لا يَصلُ منه موقع، فالرحلةُ التي
+/// تَحتاجُ الموقعَ ولا بثَّ حيٌّ لها تَمُرُّ بمسارِ الإذنِ دائماً — وهو يَبدأُ
+/// البثَّ بنفسِه إن كان الإذنُ ممنوحاً سلفاً، ويَسألُ إن لم يكن.
+FleetTrackingStep fleetTrackingStep({
+  required bool ridesTracked,
+  required bool streamAlive,
+  required bool orderActive,
+}) {
+  if (ridesTracked) {
+    return streamAlive
+        ? FleetTrackingStep.track
+        : FleetTrackingStep.askPermission;
+  }
+  return streamAlive && !orderActive
+      ? FleetTrackingStep.light
+      : FleetTrackingStep.none;
+}
+
+/// لماذا ماتَ بثُّ الموقع — ومعه ما يُقالُ للسائقِ عنه.
+enum FleetLocationFault {
+  /// إذنُ الموقعِ غيرُ ممنوحٍ للتطبيق.
+  permission('⚠️ تعطّل التتبّع — إذن الموقع غير ممنوح.'),
+
+  /// خدمةُ الموقعِ في الجهازِ نفسِه مُطفأة.
+  serviceOff('⚠️ تعطّل التتبّع — خدمة الموقع في الجهاز مغلقة.'),
+
+  /// تعذّرَ سؤالُ الجهاز: السببُ لا يُعرَف، فلا يُدَّعى سبب.
+  unknown('⚠️ تعطّل التتبّع — تعذّر التحقّق من حالة الموقع.');
+
+  const FleetLocationFault(this.notice);
+
+  /// الجملةُ التي تُعرَضُ للسائقِ حين يَموتُ البثُّ بهذا السبب.
+  final String notice;
+}
+
+/// هل ماتَ بثُّ الموقعِ بهذا الخطأ؟ `null` = عثرةٌ عابرةٌ والبثُّ قائم.
+///
+/// **الموتُ لا يَصلُ دائماً باسمِه.** على أندرويد يَصلُ رفضُ الإذنِ
+/// `PermissionDeniedException` وإطفاءُ خدمةِ الموقعِ
+/// `LocationServiceDisabledException`، فهذان يُجابانِ بلا سؤال. أمّا على iOS
+/// فسحبُ الإذنِ وإطفاءُ الخدمةِ يَصلانِ **خطأَ تحديثٍ عامّاً**
+/// (`PositionUpdateException`) لا يَفترقُ بنوعِه عن عثرةٍ عابرة — فكان
+/// يُكتَبُ في السجلِّ وحدَه والبثُّ ميّت، وبطاقةُ الرحلةِ تَقولُ إنّ العميلةَ
+/// تَرى السائق. فما لا يَقولُه نوعُ الخطأِ يُسأَلُ عنه الجهاز: [serviceEnabled]
+/// ثمّ [permission] — **سؤالٌ بلا نافذة** (`isLocationServiceEnabled` و
+/// `checkPermission`)، فمُعالِجُ خطأٍ لا يَفتحُ طلبَ إذنٍ على السائق.
+///
+/// الخدمةُ تُسأَلُ قبلَ الإذن: إطفاؤها على iOS يُقرأُ في الإذنِ «مرفوضاً»
+/// كذلك، والجملةُ الأدقُّ هي جملةُ الخدمة.
+///
+/// **الموتُ يُحكَمُ به على جوابٍ لا على ظنّ**: خدمةٌ مُطفأة، أو إذنٌ مرفوض.
+/// و`unableToDetermine` جوابُ المتصفّحِ وحدَه حين لا يَعرفُ واجهةَ الأذونات،
+/// والرفضُ هناك يَصلُ على البثِّ باسمِه — فلا يُوقَفُ به بثٌّ قائم.
+///
+/// **وتعذّرُ السؤالِ نفسِه لا يُقرأُ «البثُّ قائم»**: الخطأُ وقعَ وقناةُ الجهازِ
+/// لا تُجيب. بثٌّ يُظَنُّ حيّاً وهو ميّتٌ عطبٌ صامتٌ لا مَخرجَ منه (البطاقةُ
+/// تَدّعي وزرُّ التفعيلِ غائب)، وبثٌّ يُوقَفُ وهو حيٌّ تُعيدُه ضغطةٌ واحدة —
+/// فيُجابُ [FleetLocationFault.unknown]: يُخبَرُ السائقُ ويُعطى الزرَّ، بلا
+/// سببٍ يُدَّعى.
+Future<FleetLocationFault?> fleetLocationFault(
+  Object error, {
+  required Future<bool> Function() serviceEnabled,
+  required Future<LocationPermission> Function() permission,
+}) async {
+  if (error is PermissionDeniedException) return FleetLocationFault.permission;
+  if (error is LocationServiceDisabledException) {
+    return FleetLocationFault.serviceOff;
+  }
+  try {
+    if (!await serviceEnabled()) return FleetLocationFault.serviceOff;
+    return switch (await permission()) {
+      LocationPermission.denied ||
+      LocationPermission.deniedForever =>
+        FleetLocationFault.permission,
+      LocationPermission.always ||
+      LocationPermission.whileInUse ||
+      LocationPermission.unableToDetermine =>
+        null,
+    };
+  } catch (_) {
+    return FleetLocationFault.unknown;
+  }
 }

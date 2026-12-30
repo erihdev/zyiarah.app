@@ -111,18 +111,27 @@ function isAssignableDriver(driverData, userData) {
 // عادَ للمؤسّسةِ سائقون يَنقلون العاملاتِ إلى جانبِ مواصلات. دورُهم `driver`
 // وتُعرَضُ عليهم **رحلاتٌ** (`fleet.js`) لا طلبات: الطلبُ يُحجَزُ للعاملةِ
 // كما هو، والسعةُ عددُ العاملاتِ كما هي — فلا يَدخلون `isAssignableDriver`.
+//
+// والهويّةُ **شرطانِ معاً**: تصنيفُ مستندِ الكادرِ (`drivers/{id}.type`) ودورُ
+// حسابِ الدخول (`users/{id}`). كانت القاعدةُ تَقرأُ الدورَ وحدَه، وشاشةُ
+// الكادرِ تُعدِّلُ `type` بلا أن تَمسَّ الدور — فحسابٌ صُنِّفَ «عاملة» يَظلُّ
+// يَرى الرحلاتِ، وآخرُ صُنِّفَ «سائق» لا يَراها. الاختلافُ يُغلَقُ على الرفض:
+// مستندٌ بلا `type` أو بتصنيفٍ يُخالفُ دورَ حسابِه ليس سائقَ نقل. والتصنيفُ
+// يُثبَّتُ عندَ إنشاءِ الحساب.
 
-/** دورُ سائقِ النقلِ في `users/{id}` و`drivers/{id}`. */
+/** دورُ سائقِ النقلِ في `users/{id}`، وتصنيفُه في `drivers/{id}.type`. */
 const TRANSPORT_DRIVER_ROLE = "driver";
 
 /**
- * هل يَقبلُ هذا الحسابُ رحلاتِ النقل؟ نشطٌ **و** حسابُ دخولٍ بدورِ سائق.
+ * هل يَقبلُ هذا الحسابُ رحلاتِ النقل؟ نشطٌ **و** مُصنَّفٌ سائقاً في مستندِ
+ * الكادر **و** حسابُ دخولٍ بدورِ سائق. غيابُ أيٍّ من الثلاثةِ ⇒ لا.
  * @param {object|null|undefined} driverData بيانات `drivers/{id}`
  * @param {object|null|undefined} userData بيانات `users/{id}`
  * @return {boolean}
  */
 function isActiveTransportDriver(driverData, userData) {
-  return isActiveDriverDoc(driverData) && !!userData &&
+  return isActiveDriverDoc(driverData) &&
+    driverData.type === TRANSPORT_DRIVER_ROLE && !!userData &&
     (userData.staff_role || userData.role) === TRANSPORT_DRIVER_ROLE;
 }
 
@@ -212,7 +221,8 @@ function assignabilityProblem(driverData, userData) {
   }
   if (!hasDriverRole(userData)) {
     return "هذا الحساب ليس كادر تنظيف — الطلبات تُسنَد للعاملات وحدهنّ " +
-      "(السائق تُعرض عليه الرحلات لا الطلبات). اختر عاملة، أو صحّح تصنيفه من شاشة الكادر.";
+      "(السائق تُعرض عليه الرحلات لا الطلبات). اختر عاملة، " +
+      "أو أنشئ له حساباً جديداً بالتصنيف الصحيح.";
   }
   return null;
 }

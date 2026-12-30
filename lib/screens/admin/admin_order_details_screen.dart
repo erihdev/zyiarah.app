@@ -1306,7 +1306,7 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
                 label: 'إعادة طلب رحلة ${leg.legLabel}',
                 icon: Icons.refresh_rounded,
                 color: const Color(0xFF1D4ED8),
-                onTap: () => _retryTransportRide(leg.leg),
+                onTap: () => _retryTransportRide(leg),
               ),
             ),
           // التحويلُ بين سائقي المؤسّسةِ ومواصلات — قبلَ أن تَتحرّكَ السيارة.
@@ -1317,7 +1317,7 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
                 label: leg.isOwnFleet ? 'حوّلها إلى مواصلات' : 'حوّلها إلى سائقي المؤسسة',
                 icon: Icons.swap_horiz_rounded,
                 color: const Color(0xFF7C3AED),
-                onTap: () => _retryTransportRide(leg.leg,
+                onTap: () => _retryTransportRide(leg,
                     via: leg.isOwnFleet ? 'partner' : 'fleet'),
               ),
             ),
@@ -1330,18 +1330,58 @@ class _AdminOrderDetailsScreenState extends State<AdminOrderDetailsScreen> {
   /// أرسلَ الطلبَ ثمّ انقطع)، فهو في `_statefulCallFiles` كسائرِ هذه الشاشة.
   ///
   /// `via` (`fleet` | `partner`) يُحوِّلُها إلى ناقلٍ بعينِه بدلَ سياسةِ الإعدادات.
-  Future<void> _retryTransportRide(String leg, {String? via}) async {
+  ///
+  /// **تحويلُ ساقٍ حيّةٍ يُؤكَّدُ أوّلاً** (`transportTransferPrompt`): الزرُّ كان
+  /// ضغطةً واحدةً على رحلةٍ قد يَكونُ لها سائقٌ مؤكَّد. والحوارُ **قبلَ** حالةِ
+  /// التحميلِ وقبلَ النداء، فالتراجعُ لا يُنادي شيئاً ولا يَترُكُ الشاشةَ
+  /// مُعلَّقة. وساقٌ فشلت أو أُلغيت لا حوارَ لها: لا شيءَ حيّاً يُفقَد.
+  ///
+  /// **والأخضرُ لـ`ok == true` وحدَه** (`transportRetryNotice`): النداءُ يَعودُ
+  /// بلا رميٍ حين تَنتهي الساقُ `failed` أو يَتغيّرُ الطلبُ والنداءُ في الطريق،
+  /// وكان العائدُ يُهمَلُ فتُقالُ «حُوِّلت الرحلة ✅» فوقَ بطاقةٍ تَقولُ «تعذّر
+  /// الطلب». والرفضُ المرميُّ (`failed-precondition`) يَبقى برسالةِ الخادمِ
+  /// حمراءَ كما كان.
+  Future<void> _retryTransportRide(TransportLegView leg, {String? via}) async {
+    final prompt = transportTransferPrompt(leg, via);
+    if (prompt != null) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => Directionality(
+          textDirection: TextDirection.rtl,
+          child: AlertDialog(
+            title: Text(prompt.title,
+                style: GoogleFonts.tajawal(fontWeight: FontWeight.bold)),
+            content: Text(prompt.body, style: GoogleFonts.tajawal()),
+            actions: [
+              // «تراجع» لا «إلغاء»: الحوارُ عن إلغاءِ رحلة، فزرٌّ اسمُه
+              // «إلغاء» يُقرأُ أمراً بإلغائها.
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: Text('تراجع', style: GoogleFonts.tajawal())),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF7C3AED)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text('تحويل',
+                    style: GoogleFonts.tajawal(color: Colors.white)),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirm != true || !mounted) return;
+    }
     setState(() => _isLoading = true);
     try {
-      await FirebaseFunctions.instance
+      final result = await FirebaseFunctions.instance
           .httpsCallable('retryTransportRide')
-          .call({'orderId': widget.orderId, 'leg': leg, if (via != null) 'via': via});
+          .call({'orderId': widget.orderId, 'leg': leg.leg, if (via != null) 'via': via});
       await _fetchOrder();
       if (mounted) {
+        final notice = transportRetryNotice(result.data, via: via);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(via == null ? 'أُعيد طلب الرحلة ✅' : 'حُوِّلت الرحلة ✅',
-              style: GoogleFonts.tajawal()),
-          backgroundColor: Colors.green,
+          content: Text(notice.text, style: GoogleFonts.tajawal()),
+          backgroundColor: notice.ok ? Colors.green : Colors.red.shade700,
         ));
       }
     } on FirebaseFunctionsException catch (e) {

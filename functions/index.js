@@ -7090,6 +7090,15 @@ exports.deleteDriverAccount = onCall({cpu: 0.083}, async (request) => {
     throw new HttpsError("failed-precondition",
         `لا يمكن حذف السائق: لديه ${activeCount} طلب نشط — أعد إسنادها لسائق آخر أولاً.`);
   }
+  // والحارسُ نفسُه لسائقِ النقل: رحلاتُه ليست طلباتٍ مُسنَدةً إليه (`driver_id`
+  // للعاملة) فلا يَراها العدُّ أعلاه، وحذفُ حسابِه وهي قائمةٌ يَتركُ عاملاتٍ في
+  // رحلةٍ لا يَستطيعُ أحدٌ إنهاءَها.
+  const liveRides = await fleet.liveRidesOf(db, driverId);
+  if (liveRides > 0) {
+    throw new HttpsError("failed-precondition",
+        `لا يمكن حذف السائق: لديه ${liveRides} رحلة نقل جارية — ` +
+        "انتظر انتهاءها أو حوّلها من تفاصيل الطلب أولاً.");
+  }
 
   const name = driverSnap.data().name || driverId;
 
@@ -8061,7 +8070,8 @@ exports.tabbyWebhook = onRequest(
 
 /**
  * اعتمادياتُ النقلِ من الإعداداتِ والأسرار. `provider: null` يَعني «معطَّل
- * عمليّاً» (مواصلات بلا مفتاحٍ أو عنوان) ويُقال في السجلّ.
+ * عمليّاً» (مواصلات بلا مفتاحٍ أو عنوان، أو بعنوانٍ ليس `https://`) ويُقال في
+ * السجلّ.
  * @param {FirebaseFirestore.Firestore} db
  * @return {Promise<object>}
  */
@@ -8077,7 +8087,8 @@ async function _transportDeps(db) {
   const own = fleet.fleetProvider(db, {queuePush, now});
   const resolved = transport.resolveProviders(cfg, {apiKey}, own);
   if (cfg.enabled && !resolved.partner && cfg.dispatchPolicy !== "own_only") {
-    console.warn("[transport] enabled but no partner: missing MOWASALAT_API_KEY or api_base_url");
+    console.warn("[transport] enabled but no partner: missing MOWASALAT_API_KEY, " +
+        "or api_base_url missing or not https");
   }
   return {cfg, ...resolved, own, queuePush, now, GeoPoint};
 }
@@ -8133,8 +8144,11 @@ exports.mowasalatWebhook = onRequest(
     });
 
 exports.sweepTransportRides = onSchedule(
-    // خمسٌ لا عشر: مهلةُ قبولِ سائقي المؤسّسةِ تُقاسُ بالدقائق.
-    {schedule: "every 5 minutes", timeZone: "Asia/Riyadh", secrets: ["MOWASALAT_API_KEY"]},
+    // خمسٌ لا عشر: مهلةُ قبولِ سائقي المؤسّسةِ تُقاسُ بالدقائق. والمهلةُ أربعُ
+    // دقائق لا الدقيقةُ الافتراضيّة: المكنسةُ الأولى تُنادي الشريكَ (حتى ١٥ ثانيةً
+    // للنداء)، وانقطاعُها يَحرمُ المكنستَين بعدَها من دورِهما.
+    {schedule: "every 5 minutes", timeZone: "Asia/Riyadh", secrets: ["MOWASALAT_API_KEY"],
+      timeoutSeconds: 240},
     async () => {
       const db = getFirestore();
       try {
@@ -8190,8 +8204,10 @@ exports.updateFleetRide = onCall(
 
 /**
  * إعادةُ طلبِ رحلةٍ بيدِ الإدارة (من تفاصيلِ الطلب) بعدَ فشلٍ أو إلغاءٍ من
- * المزوّد، أو **تحويلُها** بين سائقي المؤسّسةِ والشريكِ (`via`): جيلٌ جديدٌ
- * يُلغي السابقَ إن كان حيّاً.
+ * المزوّد، أو **تحويلُها** بين سائقي المؤسّسةِ والشريكِ (`via`). الإعادةُ بلا
+ * `via` جيلٌ جديدٌ يُلغي السابقَ إن كان حيّاً. والتحويلُ يُبقي الرحلةَ القائمةَ
+ * حتى تَقومَ بديلتُها: تَعذّرت البديلةُ ⇒ بقيت القائمةُ كما هي ويُقالُ ذلك.
+ * وكلُّ رفضٍ هنا (`failed-precondition`) لا يُغيّرُ شيئاً ولا يُلغيه.
  */
 exports.retryTransportRide = onCall(
     {cpu: 0.25, secrets: ["MOWASALAT_API_KEY"]},
@@ -8209,19 +8225,31 @@ exports.retryTransportRide = onCall(
       }
       const via = request.data && request.data.via;
       if (via === "fleet" || via === "partner") {
-        // اختيارٌ صريحٌ: لا تحويلَ آليّاً فوراً من فوقِ اختيارِ الإدارة.
+        // اختيارٌ صريحٌ: لا تحويلَ آليّاً فوراً من فوقِ اختيارِ الإدارة، والرحلةُ
+        // القائمةُ تَبقى حتى تَقومَ بديلتُها.
         deps.provider = via === "fleet" ? deps.own : deps.partner;
         deps.fallback = null;
+        deps.keepPrevious = true;
       }
       if (!deps.provider) {
         throw new HttpsError("failed-precondition",
-            "مزوّد النقل غير مهيّأ: مفتاح مواصلات أو عنوان الواجهة غائب");
+            "مزوّد النقل غير مهيّأ: مفتاح مواصلات غائب، أو عنوان الواجهة غائب أو لا يبدأ بـhttps");
+      }
+      // بلا سائقٍ نشطٍ لا يُعرَضُ شيءٌ على أحد: يُرفَضُ قبلَ أيِّ حجز، فلا يُكتَبُ
+      // جيلٌ فاشلٌ ولا يُمَسُّ ما هو قائم.
+      if (via === "fleet" && !(await fleet.hasActiveDriver(db))) {
+        throw new HttpsError("failed-precondition",
+            "لا يوجد سائق مؤسسة نشط الآن — لم يتغيّر شيء في الرحلة");
       }
       const r = await transport.requestLeg(db, orderId, leg, true, deps,
           (cur) => !cur || !transport.UNDERWAY_STATES.includes(cur.state));
       if (r.outcome === "noop") {
         throw new HttpsError("failed-precondition",
             "الطلب غير موجود، أو الرحلة بدأت فعلاً ولا يمكن إعادة طلبها");
+      }
+      if (r.outcome === "kept") {
+        throw new HttpsError("failed-precondition",
+            `تعذّر التحويل: ${r.error} — بقيت الرحلة الحالية كما هي`);
       }
       return {ok: r.outcome === "requested", outcome: r.outcome, gen: r.gen || null};
     });
