@@ -135,6 +135,41 @@ function isActiveTransportDriver(driverData, userData) {
     (userData.staff_role || userData.role) === TRANSPORT_DRIVER_ROLE;
 }
 
+// ═══ ومَن يُحذَفُ حسابُه من شاشةِ الكادر ═══
+//
+// `deleteDriverAccount` يَحذفُ حسابَ الدخولِ نفسَه (Auth و`users`) لأيِّ معرّفٍ
+// له مستندٌ في `drivers`. والقواعدُ تُجيزُ لمديرِ الطلباتِ كتابةَ `drivers/{id}`
+// بأيِّ معرّف، وتَحصُرُ حذفَ `users` في المديرِ العامّ — فمستندُ كادرٍ يُكتَبُ
+// بمعرّفِ عميلةٍ أو مديرٍ ثمّ «يُحذَفُ» كان يَمحو حساباً ليس للكادر: صلاحيّةٌ
+// أوسعُ من القواعد. فالسؤالُ يُسألُ عن **حسابِ الدخول** لا عن مستندِ الكادر:
+// المستندُ يَكتبُه السائلُ نفسُه فلا يَشهدُ على شيء، و`users/{id}.role` لا
+// يُغيِّرُه في القواعدِ إلّا المديرُ العامّ.
+
+/** أدوارُ الكادرِ الميدانيِّ في `users/{id}`: العاملةُ وسائقُ النقل. */
+const FIELD_STAFF_ROLES = [DRIVER_ROLE, TRANSPORT_DRIVER_ROLE];
+
+/**
+ * هل يَجوزُ حذفُ حسابِ الدخولِ وراءَ مستندِ كادرٍ من شاشةِ الكادر؟
+ *
+ * بوجودِ `users/{id}`: دورُه الفعليُّ (`staff_role` ثمّ `role`، كما في
+ * `_assertAdmin`) دورُ كادرٍ ميدانيّ، ولا مستندَ له في `admins` — القواعدُ
+ * تَعُدُّ وجودَه إدارةً أيّاً كان الدور. فالعميلةُ والإداريُّ والدورُ الذي لا
+ * نعرفُه لا يُحذَفون من هنا لأحد.
+ *
+ * وبغيابِه (ولا `admins`) ⇒ نعم: مستندٌ قديمٌ أُضيفَ من اللوحةِ بلا حساب، أو
+ * سائقٌ قديمٌ بلا سجلِّ دور — وهما ما وُجِدَ الحذفُ لتنظيفِه. ولا يُضيَّقُ هذا
+ * الفرعُ بحارسٍ يُوهِم: القواعدُ تُجيزُ لمديرِ الطلباتِ أن يُنشئَ `users/{id}`
+ * بدورِ سائقٍ لمعرّفٍ لا سجلَّ له، فأيُّ شرطٍ هنا يُجتازُ بتلك الكتابة.
+ * @param {object|null|undefined} userData بيانات `users/{id}` (null إن غاب)
+ * @param {boolean} hasAdminDoc هل يوجد `admins/{id}`؟
+ * @return {boolean}
+ */
+function isDeletableStaffAccount(userData, hasAdminDoc) {
+  if (hasAdminDoc) return false;
+  if (!userData) return true;
+  return FIELD_STAFF_ROLES.includes(userData.staff_role || userData.role);
+}
+
 // ═══ العاملاتُ عددٌ تَضبطُه الإدارة (قرارُ المالك 2026-10-31) ═══
 //
 // الإدارةُ لا تُسجّلُ العاملاتِ بأسمائهنّ: تَضعُ **رقماً** — عددَ العاملاتِ
@@ -248,6 +283,8 @@ module.exports = {
   DRIVER_ROLE,
   TRANSPORT_DRIVER_ROLE,
   isActiveTransportDriver,
+  FIELD_STAFF_ROLES,
+  isDeletableStaffAccount,
   POOL_WORKER_PREFIX,
   isPoolWorkerDoc,
   poolSize,

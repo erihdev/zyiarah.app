@@ -9,7 +9,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const {setDoc, doc, updateDoc, getDoc, getDocs, collection, query, addDoc,
-  where, limit, serverTimestamp} = require("firebase/firestore");
+  where, limit, serverTimestamp, deleteDoc} = require("firebase/firestore");
 
 (async () => {
   const testEnv = await initializeTestEnvironment({
@@ -32,6 +32,11 @@ const {setDoc, doc, updateDoc, getDoc, getDocs, collection, query, addDoc,
     await setDoc(doc(db, "users/superA"), {role: "admin"});
     // a plain client
     await setDoc(doc(db, "users/client1"), {role: "client"});
+    // هدفا «حذفِ حسابِ الكادر» (2026-12-30): مديرٌ عامٌّ وعميلةٌ لا يَمَسُّهما
+    // فحصٌ آخر.
+    await setDoc(doc(db, "users/delSuper"), {role: "admin"});
+    await setDoc(doc(db, "admins/delSuper"), {role: "admin"});
+    await setDoc(doc(db, "users/delClient"), {role: "client"});
     // ── موظّفونَ «معطَّلون» (2026-10-05) ───────────────────────────────────
     // مفتاحُ الإيقافِ كان يَكتبُ `admins/{id}.is_active` ولا قارئَ له في
     // المستودعِ كلِّه، فالمعطَّلُ يَعملُ كأنّ شيئاً لم يَكن. وُسِمَ الآن في
@@ -124,6 +129,31 @@ const {setDoc, doc, updateDoc, getDoc, getDocs, collection, query, addDoc,
       updateDoc(doc(asUser("client1"), "products/p1"), {price: 1}), false);
   await check("client CANNOT write system_configs",
       updateDoc(doc(asUser("client1"), "system_configs/hourly_settings"), {max_orders_per_day: 1}), false);
+
+  // ── حسابُ الدخولِ لا يَمحوه مديرُ الطلبات (2026-12-30) ─────────────────
+  //
+  // `deleteDriverAccount` نداءٌ يُجيزُ مديرَ الطلبات، وكان يَمحو حسابَ الدخولِ
+  // لأيِّ معرّفٍ له مستندٌ في `drivers`. والفحصُ الأوّلُ هنا هو سببُ الثقب:
+  // ذلك المستندُ يَكتبُه مديرُ الطلباتِ بأيِّ معرّف، فلا يَشهدُ على شيء. فصار
+  // النداءُ يَحكمُ بـ`users/{id}` و`admins/{id}` (`isDeletableStaffAccount`)،
+  // وسلامةُ ذلك الحكمِ قائمةٌ على ما يَليه: لو كتبَ مديرُ الطلباتِ أيّاً منها
+  // لاجتازَه — فمَن وسَّعَ قاعدةً منها فتحَ الحذفَ من جديد.
+  await check("orders_mgr CAN write a drivers doc under ANY id (so it proves nothing)",
+      setDoc(doc(asUser("ordersMgr"), "drivers/delSuper"),
+          {name: "x", role: "driver", type: "driver", is_active: true}), true);
+  await check("orders_mgr CANNOT change a user's role",
+      updateDoc(doc(asUser("ordersMgr"), "users/delClient"), {role: "driver"}), false);
+  await check("orders_mgr CANNOT set a user's staff_role",
+      updateDoc(doc(asUser("ordersMgr"), "users/delClient"), {staff_role: "driver"}), false);
+  await check("orders_mgr CANNOT overwrite an existing user doc as a driver",
+      setDoc(doc(asUser("ordersMgr"), "users/delClient"), {role: "driver"}), false);
+  await check("orders_mgr CANNOT delete a user doc",
+      deleteDoc(doc(asUser("ordersMgr"), "users/delClient")), false);
+  await check("orders_mgr CANNOT delete an admins doc",
+      deleteDoc(doc(asUser("ordersMgr"), "admins/delSuper")), false);
+  await check("orders_mgr CANNOT request another account's deletion",
+      setDoc(doc(asUser("ordersMgr"), "account_deletions/delClient"),
+          {requested_at: serverTimestamp()}), false);
 
   // ── الإحالة: الكودُ يُكتب مرّةً، والرابطُ خادميٌّ بحت ──────────────────
   //

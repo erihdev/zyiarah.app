@@ -24,7 +24,8 @@ const {parseKsaIso, riyadhBookingFields, riyadhLocalDate, riyadhLocalSlot,
   riyadhStamp, riyadhDayStartMs} = require("./ksa_time");
 const coupons = require("./coupons");
 const {isAssignableDriver, assignabilityProblem, chunk, GET_ALL_CHUNK,
-  POOL_WORKER_PREFIX, poolSize, poolSyncPlan} = require("./drivers");
+  POOL_WORKER_PREFIX, poolSize, poolSyncPlan,
+  isDeletableStaffAccount} = require("./drivers");
 const moyasar = require("./moyasar_api");
 const tamara = require("./tamara_api");
 const amounts = require("./amounts");
@@ -7068,6 +7069,22 @@ exports.deleteDriverAccount = onCall({cpu: 0.083}, async (request) => {
   const driverSnap = await driverRef.get();
   if (!driverSnap.exists) {
     throw new HttpsError("not-found", "السائق غير موجود");
+  }
+
+  // **الحسابُ الذي يُحذَفُ من شاشةِ الكادرِ حسابُ كادرٍ ميدانيٍّ فحسب.** وجودُ
+  // `drivers/{id}` لا يَشهدُ على شيء: القواعدُ تُجيزُ لمديرِ الطلباتِ كتابتَه
+  // بأيِّ معرّف، فكان يَكتبُه بمعرّفِ عميلةٍ أو مديرٍ عامٍّ ثمّ يَمحو من هنا حسابَ
+  // دخولِه ومستندَه في `users` — وحذفُ `users` في القواعدِ للمديرِ العامِّ
+  // وحدَه. فيُسألُ عن حسابِ الدخولِ نفسِه، **قبلَ أيِّ حذف** (القاعدةُ ومَن
+  // تَشملُه في `drivers.js`).
+  const [targetUser, targetAdmin] = await Promise.all([
+    db.collection("users").doc(driverId).get(),
+    db.collection("admins").doc(driverId).get(),
+  ]);
+  if (!isDeletableStaffAccount(
+      targetUser.exists ? targetUser.data() : null, targetAdmin.exists)) {
+    throw new HttpsError("permission-denied",
+        "هذا الحساب ليس حساب عاملة أو سائق، فلا يُحذف من شاشة الكادر.");
   }
 
   // حارس تكامل: حذف سائق وسط مهمة حيّة يترك الطلب بلا منفّذ والعميل يتتبّع

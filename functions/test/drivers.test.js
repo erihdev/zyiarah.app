@@ -30,6 +30,7 @@ const path = require("path");
 const {
   DRIVER_ROLE, hasDriverRole, isActiveDriverDoc, isAssignableDriver,
   assignabilityProblem, chunk, isPoolWorkerDoc, poolSize, poolSyncPlan,
+  TRANSPORT_DRIVER_ROLE, FIELD_STAFF_ROLES, isDeletableStaffAccount,
 } = require("../drivers");
 
 const SRC = fs.readFileSync(path.join(__dirname, "..", "index.js"), "utf8");
@@ -350,6 +351,116 @@ t("المحرّران يَكتبانِ workers_count، والمُشغّلُ يَ
   assert.ok(SRC.includes("exports.syncWorkerPool = onDocumentWritten("), "مُشغّلُ التجسيد قائم");
   assert.ok(SRC.includes("document: \"system_configs/hourly_settings\""), "على المستندِ الذي يَكتبانه");
   assert.ok(SRC.includes("poolSize(after && after.workers_count)"), "ويَقرأُ الحقلَ نفسَه");
+});
+
+// ── حذفُ حسابِ الكادر: الحسابُ لا المستند ──────────────────────────
+//
+// `deleteDriverAccount` يَمحو حسابَ الدخولِ (Auth و`users`) لأيِّ معرّفٍ له
+// مستندٌ في `drivers`، وكان شرطُه الوحيدُ **وجودَ ذلك المستند** — والقواعدُ
+// تُجيزُ لمديرِ الطلباتِ كتابتَه بأيِّ معرّف. فمديرُ طلباتٍ يَكتبُ
+// `drivers/{معرّفُ المديرِ العامّ}` ثمّ يُنادي الدالّةَ فيُمحى حسابُ المديرِ
+// العامّ، مع أنّ القواعدَ تَحصُرُ حذفَ `users` فيه و`deleteStaffAccount`
+// تَشترطُه. نداءٌ أوسعُ من القواعد — العائلةُ التي يَحرسُها
+// `panel_role_rules_sync_test` — دخلَ من بابٍ لا يُسمّي دوراً.
+
+t("حذفُ حسابِ الكادر: دورُ حسابِ الدخولِ هو الحاكم، لا مستندُ الكادر", () => {
+  const ok = isDeletableStaffAccount;
+  // الكادرُ الميدانيّ: العاملةُ وسائقُ النقل.
+  assert.strictEqual(ok({role: "worker"}, false), true);
+  assert.strictEqual(ok({role: "driver"}, false), true);
+  assert.strictEqual(ok({role: "admin", staff_role: "driver"}, false), true,
+      "staff_role هو الحاكم في الاتجاهَين");
+  // ما ليس كادراً ميدانيّاً لا يُحذَفُ من هنا — وهذا هو الثقب.
+  for (const role of ["client", "admin", "super_admin", "orders_manager",
+    "accountant_admin", "marketing_admin"]) {
+    assert.strictEqual(ok({role}, false), false, role);
+    assert.strictEqual(ok({role: "driver", staff_role: role}, false), false,
+        `staff_role: ${role} يَسبقُ role`);
+  }
+  // دورٌ غائبٌ أو لا نعرفُه يُغلَقُ على الرفض، والمقارنةُ حرفيّة.
+  for (const u of [{}, {role: ""}, {role: null}, {role: "Driver"},
+    {role: "staff"}, {name: "بلا دور"}]) {
+    assert.strictEqual(ok(u, false), false, JSON.stringify(u));
+  }
+  // `admins/{id}` وحدَه يَكفي: القواعدُ تَعُدُّ وجودَه إدارةً أيّاً كان الدور.
+  assert.strictEqual(ok({role: "driver"}, true), false);
+  assert.strictEqual(ok({role: "worker"}, true), false);
+  assert.strictEqual(ok(null, true), false, "حسابُ تأسيسٍ بلا users");
+  // بلا `users` ولا `admins`: مستندٌ قديمٌ بلا حساب — وُجِدَ الحذفُ لتنظيفِه.
+  assert.strictEqual(ok(null, false), true);
+  assert.strictEqual(ok(undefined, false), true);
+});
+
+t("أدوارُ الكادرِ الميدانيِّ هي ما يَكتبُه المحرّران — مجموعةً كاملة", () => {
+  assert.deepStrictEqual([...FIELD_STAFF_ROLES].sort(),
+      [DRIVER_ROLE, TRANSPORT_DRIVER_ROLE].sort());
+  // تصنيفٌ ثالثٌ يُضافُ إلى المحرّرَين ولا يُضافُ هنا يُنشئُ حساباتٍ لا
+  // تُحذَفُ من شاشةِ الكادرِ أبداً — رفضٌ مُغلَقٌ لكنّه صامتُ السبب.
+  const root = path.join(__dirname, "..", "..");
+  const web = fs.readFileSync(
+      path.join(root, "admin_panel/src/pages/Drivers.tsx"), "utf8");
+  const app = fs.readFileSync(
+      path.join(root, "lib/screens/admin/admin_drivers_screen.dart"), "utf8");
+  const webTypes = [...web.matchAll(/<option value="(\w+)">/g)].map((m) => m[1]);
+  const appTypes = [...app.matchAll(/DropdownMenuItem\(value: '(\w+)'/g)]
+      .map((m) => m[1]);
+  const want = [...FIELD_STAFF_ROLES].sort();
+  assert.deepStrictEqual([...new Set(webTypes)].sort(), want, "لوحةُ الويب");
+  assert.deepStrictEqual([...new Set(appTypes)].sort(), want, "تطبيقُ الإدارة");
+});
+
+t("deleteDriverAccount يَسألُ عن حسابِ الدخولِ قبلَ أيِّ حذف", () => {
+  // نُسقِطُ التعليقاتِ قبلَ القراءة: الشفرةُ تَشرحُ الثقبَ بتسميةِ `users`
+  // والحذف، والترتيبُ يُقاسُ على ما يُنفَّذُ لا على ما يُقال.
+  const raw = bodyOf(/^exports\.deleteDriverAccount = onCall/);
+  const body = raw.split("\n")
+      .filter((l) => !/^\s*\/\//.test(l))
+      .map((l) => l.replace(/([^:])\/\/.*$/, "$1"))
+      .join("\n");
+  assert.ok(raw.length > body.length, "الإسقاطُ أسقطَ شيئاً فعلاً");
+  const guard = body.indexOf("isDeletableStaffAccount(");
+  assert.notStrictEqual(guard, -1, "الحارسُ غائب");
+  // يَقرأُ المستندَين اللذَين يَشهدانِ على الحساب، بمعرّفِ الهدفِ نفسِه.
+  const users = body.indexOf("collection(\"users\").doc(driverId).get()");
+  const admins = body.indexOf("collection(\"admins\").doc(driverId).get()");
+  assert.ok(users > -1 && users < guard, "users/{id} يُقرأُ قبلَ الحكم");
+  assert.ok(admins > -1 && admins < guard, "admins/{id} يُقرأُ قبلَ الحكم");
+  // والرفضُ رميٌ لا تسجيل: ما بعدَه لا يُبلَغ.
+  const after = body.slice(guard, guard + 260);
+  assert.ok(/throw new HttpsError\("permission-denied"/.test(after),
+      "الرفضُ يَرمي permission-denied");
+  // وكلُّ حذفٍ بعدَه: حسابُ الدخولِ والمستنداتُ معاً.
+  const firstDelete = Math.min(
+      ...["deleteUser(", ".delete()"].map((x) => body.indexOf(x))
+          .filter((i) => i > -1));
+  assert.ok(Number.isFinite(firstDelete), "الدالّةُ ما زالت تَحذف");
+  assert.ok(guard < firstDelete, "حذفٌ يَسبقُ الحكم");
+});
+
+t("حذفُ حسابِ دخولٍ في ثلاثةِ مواضعَ معروفةٍ، لكلٍّ حارسُه", () => {
+  // المجموعةُ كاملةً لا عيّنة: موضعٌ رابعٌ يُراجَعُ قصداً ولا يَمُرُّ صامتاً.
+  const code = SRC.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  assert.strictEqual(code.split("getAuth().deleteUser(").length - 1, 3);
+  const guards = [
+    // الكادرُ الميدانيّ: أيُّ مديرٍ يُديرُ الكادر، والهدفُ يُفحَص.
+    [/^exports\.deleteDriverAccount = onCall/, "isDeletableStaffAccount("],
+    // الموظّفون: المديرُ العامُّ وحدَه.
+    [/^exports\.deleteStaffAccount = onCall/, "_assertSuperAdmin(request)"],
+  ];
+  for (const [re, needle] of guards) {
+    const b = bodyOf(re);
+    assert.strictEqual(b.split("getAuth().deleteUser(").length - 1, 1, String(re));
+    assert.ok(b.includes(needle), `${re} بلا ${needle}`);
+  }
+  // والثالثُ حذفُ العميلةِ لحسابِها: يَنطلقُ من `account_deletions/{uid}`،
+  // والقواعدُ تَحصُرُ إنشاءَه في صاحبِه والمديرِ العامّ.
+  const own = bodyOf(/^async function processAccountDeletion\(/);
+  assert.strictEqual(own.split("getAuth().deleteUser(").length - 1, 1);
+  const rules = fs.readFileSync(
+      path.join(__dirname, "..", "..", "firestore.rules"), "utf8");
+  const blk = rules.slice(rules.indexOf("match /account_deletions/{deletionId}"));
+  assert.ok(/allow create: if isOwner\(deletionId\) \|\| isSuperAdmin\(\);/
+      .test(blk.slice(0, 700)), "إنشاءُ طلبِ الحذفِ لصاحبِه والمديرِ العامّ");
 });
 
 console.log(`\ndrivers tests: ${passed} passed`);
