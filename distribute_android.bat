@@ -48,11 +48,12 @@ echo   Step 2: Uploading to Firebase App Distribution
 echo ====================================================
 echo [*] Uploading build...
 
-:: Firebase App ID of the REAL app (package com.zyiarah.zyiarah) from
-:: android/app/google-services.json. The old value pointed at com.zyiarah.app,
-:: so every upload was rejected for a package mismatch. Kept in sync with
+:: Firebase App ID of the app whose applicationId is in Gradle, read from
+:: android/app/google-services.json. Since 2026-12-31 that is com.zyiarah.app
+:: again (new Play record under the establishment account, production track
+:: open); a mismatched App ID makes every upload fail. Kept in sync with
 :: codemagic.yaml by test/app_distribution_guard_test.dart.
-set APP_ID=1:275681992607:android:8359bdc64c9ac43fb127aa
+set APP_ID=1:275681992607:android:369f833ebbd0a9f7b127aa
 set APK_PATH=build\app\outputs\flutter-apk\app-release.apk
 
 :: Testers come from the App Distribution group "testers" - the same group

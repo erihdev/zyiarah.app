@@ -36,7 +36,13 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.zyiarah.zyiarah"
+        // اسمُ الحزمةِ على Google Play صارَ com.zyiarah.app (2026-12-31): سجلٌّ
+        // جديدٌ في حسابِ المؤسّسةِ مسارُ إنتاجِه مفتوحٌ من أوّلِ يوم، بينما
+        // com.zyiarah.zyiarah المنقولُ يَحملُ معه قيدَ «إذن الإصدار العلني»
+        // (١٢ مختبِراً/١٤ يوماً) الموروثَ من الحسابِ الشخصيّ. `namespace`
+        // أعلاه باقٍ كما هو: هو حزمةُ شفرةِ Kotlin وR، لا هويّةَ المتجر.
+        // عميلُ Firebase لهذه الحزمةِ موجودٌ أصلاً في google-services.json.
+        applicationId = "com.zyiarah.app"
         minSdk = flutter.minSdkVersion // يُحَلُّ من Flutter (24 في 3.47.x)؛ لا يُكتَبُ رقمٌ هنا
         // Android 16 (API 36) — إلزامي في Google Play اعتباراً من 31 أغسطس 2026،
         // وإلا امتنع نشر أي تحديث. نأخذه من Flutter بدل رقمٍ ثابت (3.41.2 = 36)

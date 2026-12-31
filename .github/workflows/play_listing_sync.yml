@@ -1,0 +1,62 @@
+# يرفع بطاقة بيانات المتجر (النصوص من store/play/ar والصور من assets/) إلى سجل
+# Google Play المحدَّد. لا يبني ولا يرفع حزمة ولا يمسّ مسارات الإصدار؛ لذلك
+# لا يخضع لقيود مسار alpha في app_distribution_guard_test. يُشغَّل يدوياً فقط.
+name: Play Listing Sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_name:
+        description: "اسم الحزمة في Google Play"
+        required: true
+        default: "com.zyiarah.app"
+      skip_details:
+        description: "تخطّي تحديث تفاصيل الاتصال (contactEmail/contactWebsite)؛ تبقى كما هي في Console"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-listing-sync-${{ github.event.inputs.package_name }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install client
+        run: pip install --quiet google-api-python-client google-auth
+
+      - name: Write service-account key
+        env:
+          KEY_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -z "$KEY_JSON" ]; then
+            echo "::error::سرُّ GOOGLE_PLAY_SERVICE_ACCOUNT_JSON غير مضبوط"
+            exit 1
+          fi
+          printf '%s' "$KEY_JSON" > "$RUNNER_TEMP/play-sa.json"
+
+      - name: Sync listing
+        env:
+          PLAY_PACKAGE_NAME: ${{ github.event.inputs.package_name }}
+          PLAY_LISTING_LANG: ar
+          PLAY_SERVICE_ACCOUNT_FILE: ${{ runner.temp }}/play-sa.json
+          PLAY_CONTACT_EMAIL: support@zyiarah.com
+          PLAY_CONTACT_WEBSITE: https://zyiarah.com
+          PLAY_SKIP_DETAILS: ${{ github.event.inputs.skip_details }}
+        run: python scripts/play_listing_sync.py
+
+      - name: Remove key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/play-sa.json"

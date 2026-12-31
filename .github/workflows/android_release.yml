@@ -8,6 +8,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      first_version_code:
+        # لتطبيقٍ لم يُرفَع إليه شيءٌ بعدُ (سجلُّ com.zyiarah.app الجديد،
+        # 2026-12-31): `get-latest-build-number` لا يَجدُ إصداراً فيَفشلُ
+        # السيرُ مُغلَقاً كما يَجب. هذا المُدخَلُ يُستعمَلُ **مرّةً واحدةً** للرفعِ
+        # الأوّل، ثمّ يُترَكُ فارغاً فيَعودُ الرقمُ مُشتَقّاً من Play.
+        description: 'versionCode للرفعِ الأوّلِ فقط (اتركه فارغاً عادةً)'
+        required: false
+        default: ''
 
 jobs:
   build-android:
@@ -92,6 +101,15 @@ jobs:
           GCLOUD_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           set -o pipefail
+          FIRST="${{ github.event.inputs.first_version_code }}"
+          if [ -n "$FIRST" ]; then
+            case "$FIRST" in
+              ''|*[!0-9]*) echo "::error::first_version_code ليس رقماً: '$FIRST'"; exit 1 ;;
+            esac
+            echo "First upload: versionCode $FIRST (from workflow input)"
+            echo "NEW_CODE=$FIRST" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [ -z "$GCLOUD_SERVICE_ACCOUNT_CREDENTIALS" ]; then
             echo "::error::سرُّ GOOGLE_PLAY_SERVICE_ACCOUNT_JSON غير مضبوط — لا يُمكِنُ اشتقاقُ versionCode"
             exit 1
@@ -102,7 +120,7 @@ jobs:
           export GOOGLE_PLAY_SERVICE_ACCOUNT_CREDENTIALS="$GCLOUD_SERVICE_ACCOUNT_CREDENTIALS"
           # فشلُ الأداةِ كان يَخرجُ بلا سبب («failed unexpectedly») وسجلُّها في
           # ملفٍّ لا يُقرأُ من خارجِ الجهاز — فتُطبَعُ منه أسطرُ السببِ وحدَها.
-          if ! OUT=$(google-play get-latest-build-number --package-name com.zyiarah.zyiarah); then
+          if ! OUT=$(google-play get-latest-build-number --package-name com.zyiarah.app); then
             grep -ihE "error|exception|denied|invalid|forbidden|not found|reason|status" /tmp/codemagic-*.log 2>/dev/null | tail -n 15 | cut -c1-300 || true
             echo "::error::تعذّرت قراءةُ آخرِ versionCode من Play — راجع الأسطرَ أعلاه"
             exit 1
@@ -139,7 +157,7 @@ jobs:
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: com.zyiarah.zyiarah
+          packageName: com.zyiarah.app
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
           track: alpha
           status: draft

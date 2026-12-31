@@ -337,7 +337,7 @@ workflows:
                                 # خدمة Google Play — مؤمَّن). مُنشأة ومُتحقَّق منها: يعتمد
                                 # عليها get-latest-build-number ورفعُ AAB معاً.
       vars:
-        PACKAGE_NAME: "com.zyiarah.zyiarah"
+        PACKAGE_NAME: "com.zyiarah.app"  # سجلُّ Play الجديدُ في حسابِ المؤسّسة (2026-12-31)
     scripts:
       - name: Create .env file
         script: |
@@ -423,12 +423,12 @@ workflows:
       # حساب الخدمة هو حساب Play نفسه: مُنح دور Firebase App Distribution Admin في
       # zyiarah-app بتاريخ 2026-09-28 (لحسابَي play-publisher كليهما).
       # APK لا AAB: توزيع AAB يشترط ربط Firebase بـPlay وهو غير مُعدّ (تحسين لاحق:
-      # artifact_type: 'aab' بعد الربط من اللوحة). App ID = تطبيق com.zyiarah.zyiarah
+      # artifact_type: 'aab' بعد الربط من اللوحة). App ID = تطبيق com.zyiarah.app
       # في google-services.json — يحرسه test/app_distribution_guard_test.dart.
       firebase:
         firebase_service_account: $GCLOUD_SERVICE_ACCOUNT_CREDENTIALS
         android:
-          app_id: 1:275681992607:android:8359bdc64c9ac43fb127aa
+          app_id: 1:275681992607:android:369f833ebbd0a9f7b127aa
           groups:
             - testers
           artifact_type: 'apk'

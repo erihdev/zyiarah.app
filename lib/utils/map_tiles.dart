@@ -34,5 +34,5 @@ String mapTileUrlTemplate({String? token}) {
 /// طبقةُ البلاطاتِ المشترَكة لكلِّ خرائطِ التطبيق.
 TileLayer zyiarahTileLayer({String? token}) => TileLayer(
       urlTemplate: mapTileUrlTemplate(token: token),
-      userAgentPackageName: 'com.zyiarah.zyiarah',
+      userAgentPackageName: 'com.zyiarah.app',
     );
