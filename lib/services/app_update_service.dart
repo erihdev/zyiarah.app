@@ -38,7 +38,7 @@ class ZyiarahAppUpdateService {
   static const String _defaultIosUrl =
       'https://apps.apple.com/app/id6760955777';
   static const String _defaultAndroidUrl =
-      'https://play.google.com/store/apps/details?id=com.zyiarah.zyiarah';
+      'https://play.google.com/store/apps/details?id=com.zyiarah.app';
 
   /// يفحص توفّر تحديث ويعرض إشعاراً مركزياً للعميل عند الحاجة فقط.
   /// صامت تماماً عند أي خطأ — لا يُعطّل الواجهة.

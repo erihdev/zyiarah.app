@@ -14,7 +14,7 @@ belongs in this file, the commit message and the PR body, not in chat. (Owner re
 
 Zyiarah is a Flutter-based service booking platform (cleaning services) targeting iOS and Android. It includes a React/TypeScript admin web panel and a Firebase Cloud Functions backend. The app supports three user roles: **client**, **driver**, and **admin** (sub-types: super_admin, orders_manager, accountant_admin, marketing_admin).
 
-- **Bundle ID**: com.zyiarah.zyiarah (iOS App Store ID: 6760955777)
+- **Bundle ID**: com.zyiarah.zyiarah on iOS (App Store ID: 6760955777). **Android `applicationId` is `com.zyiarah.app` since 2026-12-31**: the transferred Play record `com.zyiarah.zyiarah` carries the personal-account production gate (12 testers / 14 days) with it, and a record created directly in the establishment account has its production track open from day one — so Android ships under a new package (Firebase client already in `google-services.json`; `namespace` in Gradle stays `com.zyiarah.zyiarah` because that is the Kotlin/R package, not the store identity). First upload to the new record: run `android_release.yml` by hand with `first_version_code` set once, since `get-latest-build-number` finds no release yet
 - **Version**: see `pubspec.yaml` (`version:` line — build number auto-increments in CI)
 - **Firebase Project**: zyiarah-app
 
