@@ -69,9 +69,14 @@ def main() -> int:
             ).execute()
             print(f"{image_type}: {f.name} -> {res.get('image', {}).get('id', '?')}")
 
+    # تفاصيل الاتصال تُحدَّث اختيارياً فقط: PLAY_SKIP_DETAILS=true يُبقيها كما هي في
+    # Console، ويحصر الـ edit في النصوص والصور (يُفيد عند تشخيص 403 عند التثبيت).
+    skip_details = os.environ.get("PLAY_SKIP_DETAILS", "").lower() == "true"
     contact_email = os.environ.get("PLAY_CONTACT_EMAIL", "")
     contact_website = os.environ.get("PLAY_CONTACT_WEBSITE", "")
-    if contact_email or contact_website:
+    if skip_details:
+        print("details: skipped (PLAY_SKIP_DETAILS)")
+    elif contact_email or contact_website:
         details = edits.details().get(packageName=PACKAGE, editId=edit_id).execute()
         details["defaultLanguage"] = details.get("defaultLanguage") or LANG
         if contact_email:
@@ -88,6 +93,16 @@ def main() -> int:
             edits.commit(
                 packageName=PACKAGE, editId=edit_id, changesNotSentForReview=True
             ).execute()
+        elif e.resp.status == 403:
+            # التثبيت هو حيث تُفرَض أذونات حساب الخدمة؛ الرفع إلى الـ edit نفسه ينجح
+            # بلا إذن. تعديل بطاقة المتجر يحتاج «إدارة التوفُّر في المتجر» على التطبيق
+            # في «المستخدمون والأذونات»، وقد يتأخر سريان إذن جديد.
+            print(
+                "::error::رفض Google Play تثبيت التعديل (403). تأكّد أن حساب الخدمة"
+                " يملك إذن «إدارة التوفُّر في المتجر» على هذا التطبيق، أو أعد"
+                " التشغيل بعد قليل إن أُضيف الإذن للتوّ."
+            )
+            raise
         else:
             raise
     print("committed")

@@ -10,6 +10,11 @@ on:
         description: "اسم الحزمة في Google Play"
         required: true
         default: "com.zyiarah.app"
+      skip_details:
+        description: "تخطّي تحديث تفاصيل الاتصال (contactEmail/contactWebsite)؛ تبقى كما هي في Console"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -49,6 +54,7 @@ jobs:
           PLAY_SERVICE_ACCOUNT_FILE: ${{ runner.temp }}/play-sa.json
           PLAY_CONTACT_EMAIL: support@zyiarah.com
           PLAY_CONTACT_WEBSITE: https://zyiarah.com
+          PLAY_SKIP_DETAILS: ${{ github.event.inputs.skip_details }}
         run: python scripts/play_listing_sync.py
 
       - name: Remove key
