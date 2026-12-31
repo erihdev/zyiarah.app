@@ -33,7 +33,10 @@ void main() {
   final firebaseAppId = client['client_info']['mobilesdk_app_id'] as String;
 
   test('google-services.json يربط applicationId بتطبيق Firebase واحد محدّد', () {
-    expect(packageName, 'com.zyiarah.zyiarah');
+    // 2026-12-31: الحزمةُ على Play صارت com.zyiarah.app (سجلٌّ جديدٌ في حسابِ
+    // المؤسّسةِ مسارُ إنتاجِه مفتوح). com.zyiarah.zyiarah باقيةٌ حزمةَ iOS
+    // و`namespace` أندرويد، لا applicationId.
+    expect(packageName, 'com.zyiarah.app');
     expect(firebaseAppId, startsWith('1:275681992607:android:'));
   });
 
