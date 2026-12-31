@@ -566,7 +566,7 @@ t("(و٥) العرف الجديد: لا وحدةٍ تستورد Firestore — ا
   // حارس تمارا: لا نقطع السطر عند أوّل `//` وإلّا محا `https://` ما نبحث عنه.
   const MODULES = ["pricing.js", "capacity.js", "notify_prefs.js", "vat.js",
     "drivers.js", "amounts.js", "moyasar_api.js", "tamara_api.js",
-    "refund_engine.js", "transport.js", "mowasalat_api.js"];
+    "refund_engine.js", "transport.js", "mowasalat_api.js", "fleet.js"];
   for (const f of MODULES) {
     const src = codeOf(fs.readFileSync(path.join(ROOT, f), "utf8"));
     for (const bad of ["getFirestore(", "getApp(", "initializeApp("]) {
@@ -583,7 +583,7 @@ t("(و٥) العرف الجديد: لا وحدةٍ تستورد Firestore — ا
   assert.ok(mod.includes("async function autoResolveUnfulfilledPaidOrder(db,"));
 });
 
-t("(و٦) index.js ما زال يُصدّر ٧٣ دالّة", () => {
+t("(و٦) index.js ما زال يُصدّر ٧٤ دالّة", () => {
   // كانت ٦٢ وصارت ٦٣ بإضافة `processServerNotificationQueue`: طابورُ الإشعاراتِ
   // الخادميُّ (`notification_queue`) انفصلَ عن طابورِ العميلِ لأنّ الثقةَ كانت
   // تُحسَب من `createdBy` — حقلٍ يَكتبه العميل. المُعالِجُ **واحدٌ مُشترَك**
@@ -629,8 +629,11 @@ t("(و٦) index.js ما زال يُصدّر ٧٣ دالّة", () => {
   // وصارت ٧٣ بـ`syncWorkerPool` (2026-10-31): عددُ العاملاتِ رقمٌ تَضبطُه
   // الإدارةُ في `hourly_settings.workers_count`، والمُشغّلُ يُجسِّدُه مستنداتٍ
   // `drivers/pool_worker_1..N` يَعملُ عليها المُسنِدُ وعدّادُ السعة. (مراجعةٌ مقصودة.)
+  // وصارت ٧٤ بـ`updateFleetRide` (2026-12-25): سائقُ المؤسّسةِ يَقبلُ رحلتَه
+  // ويُحرّكُها ويُرسلُ موقعَه. نداءٌ لا كتابةٌ من الجهاز: القبولُ معاملةٌ
+  // واحدةٌ بين الرحلةِ والطلبِ فلا يَفوزُ سائقان. (مراجعةٌ مقصودة.)
   const n = (idx.match(/^exports\.\w+ = /gm) || []).length;
-  assert.strictEqual(n, 73, `عدد الصادرات ${n} ≠ 73`);
+  assert.strictEqual(n, 74, `عدد الصادرات ${n} ≠ 74`);
 });
 
 // ── إعادةُ رصيدِ طلبٍ مُلغًى: مرّةً واحدةً، ومع قولِ الفشل ─────────────────

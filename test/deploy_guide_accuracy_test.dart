@@ -37,24 +37,50 @@ void main() {
           .length;
       expect(n, greaterThanOrEqualTo(100),
           reason: 'عددُ ملفّاتِ الفحصِ انهارَ — اشتقاقٌ فاشلٌ لا مستودعٌ أصغر');
-      expect(guide, contains(_ar(n)),
+      expect(_countIn(guide, _dartFilesPhrase, 'ملفّاتُ فحصِ دارت'), n,
           reason: 'الدليلُ يَذكرُ عدداً غيرَ $n لملفّاتِ فحصِ دارت');
     });
 
-    test('(ب) عددُ ملفّاتِ فحصِ الدوالِّ مُشتَقٌّ من package.json', () {
+    test('(ب) ملفّاتُ فحصِ الدوالّ: العددانِ مُشتَقّانِ، وكلُّ ملفٍّ في مسارٍ واحد',
+        () {
       final pkg = jsonDecode(
           File('functions/package.json').readAsStringSync()) as Map;
       final scripts = pkg['scripts'] as Map;
-      int files(String key) =>
-          RegExp(r'node (test/[\w.]+\.js)').allMatches('${scripts[key]}').length;
+      List<String> files(String key) => RegExp(r'node test/([\w.]+\.js)')
+          .allMatches('${scripts[key]}')
+          .map((m) => m.group(1)!)
+          .toList();
       final unit = files('test');
       final emu = files('test:emulator');
-      expect(unit, greaterThanOrEqualTo(20));
-      expect(emu, greaterThanOrEqualTo(4));
-      expect(guide, contains(_ar(unit)),
-          reason: 'الدليلُ يَذكرُ عدداً غيرَ $unit لملفّاتِ فحصِ الوحدة');
-      expect(guide, contains(_ar(emu)),
-          reason: 'الدليلُ يَذكرُ عدداً غيرَ $emu لملفّاتِ المُحاكي');
+      expect(unit.length, greaterThanOrEqualTo(20));
+      expect(emu.length, greaterThanOrEqualTo(4));
+      expect(_countIn(guide, _unitFilesPhrase, 'ملفّاتُ فحصِ الوحدة'),
+          unit.length,
+          reason: 'الدليلُ يَذكرُ عدداً غيرَ ${unit.length} لملفّاتِ فحصِ الوحدة');
+      expect(_countIn(guide, _emuFilesPhrase, 'ملفّاتُ المُحاكي'), emu.length,
+          reason: 'الدليلُ يَذكرُ عدداً غيرَ ${emu.length} لملفّاتِ المُحاكي');
+      // والقوسانِ بعدَ عددِ المُحاكي يُسمّيانِ ما يَفحصُه كلُّ ملفّ: اسمٌ لكلِّ
+      // ملفّ. قائمةٌ من خمسةٍ بجوارِ «ستّة» هي البياتُ نفسُه بصيغةٍ أخرى.
+      final named = _emuFilesPhrase
+          .firstMatch(guide)!
+          .group(2)!
+          .split('،')
+          .where((s) => s.trim().isNotEmpty);
+      expect(named, hasLength(emu.length),
+          reason: 'القائمةُ بعدَ عددِ ملفّاتِ المُحاكي تُسمّي ${named.length} '
+              'والملفّاتُ ${emu.length}');
+      // وما على القرصِ هو ما في المسارَين، كلٌّ مرّةً واحدة: ملفٌّ لم يُربَطْ لا
+      // يُشغِّلُه CI ولا يَعُدُّه هذا الفحص — فيَبقى الدليلُ «دقيقاً» وفحصٌ نائم.
+      final onDisk = Directory('functions/test')
+          .listSync()
+          .whereType<File>()
+          .map((f) => f.uri.pathSegments.last)
+          .where((name) => name.endsWith('.test.js'))
+          .toList()
+        ..sort();
+      expect([...unit, ...emu]..sort(), onDisk,
+          reason: 'ملفّاتُ `functions/test/*.test.js` ليست هي ما يُشغِّلُه '
+              '`test` و`test:emulator` مرّةً واحدةً لكلٍّ');
     });
 
     test('(ج) لا عددَ فحوصٍ مدوَّنٌ في جدولِ CI — يَبيتُ بالبناء', () {
@@ -317,7 +343,148 @@ void main() {
       expect(fo as List<dynamic>, isEmpty,
           reason: 'صارَ للملفِّ تجاوزُ حقلٍ — يُراجَعُ تحذيرُ `--force` هنا');
     });
+
+    test('(ي) نقلُ العاملات: فترةُ المكنسةِ والدوالُّ الرابطةُ للسرَّين من index.js',
+        () {
+      final index = File('functions/index.js').readAsStringSync();
+      final sec = _section(guide, '### نقلُ العاملاتِ عبر مواصلات');
+      // الفترةُ تُقرأُ من تعريفِ المكنسةِ نفسِه (بينَه وبينَ خياراتِها تعليق).
+      final at = index.indexOf('exports.sweepTransportRides = onSchedule(');
+      expect(at, greaterThan(-1), reason: 'تعريفُ المكنسةِ اختفى');
+      final every = RegExp(r'schedule: "every (\d+) minutes"')
+          .firstMatch(index.substring(at, at + 600));
+      expect(every, isNotNull, reason: 'فترةُ `sweepTransportRides` لا تُقرأ');
+      final n = int.parse(every!.group(1)!);
+      // «دقائق» جمعُ ثلاثةٍ إلى عشرة — غيرُها يُعيدُ صياغةَ الجملةِ والفحصَ معاً.
+      expect(n, inInclusiveRange(3, 10));
+      expect(sec, contains('مكنسةُ `sweepTransportRides` (كلَّ ${_ar(n)} دقائق)'),
+          reason: 'الدليلُ يَذكرُ فترةً غيرَ $n دقائق للمكنسة');
+      // وكلُّ دالّةٍ تَربطُ سرّاً من سرَّي مواصلات مُسمّاةٌ في القسم: النشرُ
+      // كلُّه يُرفَضُ لسرٍّ غائب، فدالّةٌ رابطةٌ غائبةٌ عن الدليلِ مفاجأةٌ عندَ الدمج.
+      final binders = <String>{};
+      for (final m
+          in RegExp(r'secrets: \[[^\]]*"MOWASALAT_[A-Z_]+"').allMatches(index)) {
+        final owner = RegExp(r'exports\.(\w+) =')
+            .allMatches(index.substring(0, m.start))
+            .last
+            .group(1)!;
+        binders.add(owner);
+      }
+      expect(binders.length, greaterThanOrEqualTo(3),
+          reason: 'اشتقاقُ الدوالِّ الرابطةِ فشل');
+      for (final f in binders) {
+        expect(sec, contains('`$f`'),
+            reason: '`$f` تَربطُ سرَّ مواصلات وليست في قسمِ السرَّين');
+      }
+    });
+
+    test('(ك) سائقو المؤسّسة: السياساتُ والافتراضُ مُشتَقّة، والقواعدُ قبلَ السياسة',
+        () {
+      final sec = _section(guide, '### سائقو المؤسّسةِ مع مواصلات');
+      final transport = File('functions/transport.js').readAsStringSync();
+      final list = RegExp(
+              r'const DISPATCH_POLICIES = Object\.freeze\(\[([^\]]*)\]\)')
+          .firstMatch(transport);
+      expect(list, isNotNull, reason: 'DISPATCH_POLICIES غيرُ موجود');
+      final policies = RegExp(r'"(\w+)"')
+          .allMatches(list!.group(1)!)
+          .map((m) => m.group(1)!)
+          .toList();
+      expect(policies.length, greaterThanOrEqualTo(3));
+      for (final p in policies) {
+        expect(sec, contains('`$p`'),
+            reason: 'السياسةُ `$p` في الخادمِ وليست في الدليل');
+      }
+      // «الدمجُ لا يُغيّرُ شيئاً» دعوى عن الافتراض: تَصدُقُ ما دامَ الخادمُ
+      // يُطبِّعُ الغائبَ إلى السياسةِ التي يُسمّيها الدليلُ افتراضاً.
+      final dflt = RegExp(r'DISPATCH_POLICIES\.includes\(d\.dispatch_policy\) '
+              r'\? d\.dispatch_policy : "(\w+)"')
+          .firstMatch(transport);
+      expect(dflt, isNotNull, reason: 'افتراضُ السياسةِ في الخادمِ لا يُقرأ');
+      expect(sec, contains('وافتراضُها `${dflt!.group(1)}`'),
+          reason: 'افتراضُ السياسةِ في الدليلِ غيرُ ما في الخادم');
+      expect(sec, contains('فالدمجُ **لا يُغيّرُ شيئاً** حتى تُغيَّر'));
+      // والترتيبُ هو التوجيه: الدمجُ، فالقواعدُ، فمراجعةُ الكادر، فالسياسة.
+      var last = -1;
+      for (final step in const [
+        '1. **الدمج.**',
+        '2. **نشرُ `firestore.rules` بيدك**',
+        '3. **مراجعةُ قائمةِ الكادر**',
+        '4. **تغييرُ السياسة**',
+      ]) {
+        final i = sec.indexOf(step);
+        expect(i, greaterThan(last), reason: 'الخطوةُ «$step» غائبةٌ أو تَقدّمت');
+        last = i;
+      }
+      // والخطوةُ الثانيةُ قائمةٌ على حالٍ في المستودع: المجموعةُ تُقرأُ بقاعدةٍ في
+      // الملفّ، والأتمتةُ لا تَنشرُ القواعد — فزوالُ أيٍّ منهما يُراجِعُ الخطوة.
+      expect(File('firestore.rules').readAsStringSync(),
+          contains('match /transport_rides/{rideId}'));
+      expect(File('.github/workflows/rules_publish_once.yml').existsSync(), isTrue);
+      // وما يَقتبسُه الدليلُ من الواجهةِ هو نصُّها: توجيهٌ يُسمّي زرّاً لا يَجدُه
+      // المالكُ توجيهٌ لا يُتَّبَع.
+      final quoted = {
+        'حسابك غير مفعَّل كسائق نقل — راجع الإدارة':
+            'lib/widgets/driver_transport_rides.dart',
+        'من ينقل العاملات؟': 'lib/screens/admin/admin_settings_screen.dart',
+        'سائقو المؤسسة أولاً ثم مواصلات': 'lib/utils/transport_settings.dart',
+        'سائقو المؤسسة فقط': 'lib/utils/transport_settings.dart',
+      };
+      quoted.forEach((text, file) {
+        expect(sec, contains('«$text»'), reason: 'الدليلُ لا يَقتبسُ «$text»');
+        expect(stripComments(File(file).readAsStringSync()), contains(text),
+            reason: '«$text» لم يَعُد نصَّ الواجهةِ في $file');
+      });
+      // و«لا محرِّرَ لها في لوحةِ الويب»: تَصدُقُ ما دامت اللوحةُ لا تَذكرُ الحقل.
+      expect(sec, contains('ولا محرِّرَ لها في لوحةِ الويب'));
+      final panel = Directory('admin_panel/src')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.ts') || f.path.endsWith('.tsx'))
+          .toList();
+      expect(panel.length, greaterThan(20), reason: 'مسحُ اللوحةِ لم يَقرأ شيئاً');
+      for (final f in panel) {
+        expect(f.readAsStringSync().contains('dispatch_policy'), isFalse,
+            reason: '${f.path} يَذكرُ `dispatch_policy` — صارَ للسياسةِ محرِّرٌ '
+                'في اللوحة، فتُراجَعُ الجملةُ في الدليل');
+      }
+    });
   });
+}
+
+/// عباراتُ الأعدادِ الثلاثِ كما يَكتبُها جدولُ CI في الدليل، والعددُ مجموعتُها
+/// الأولى. وعبارةُ المُحاكي تَحملُ القوسَين بعدَها (مجموعتُها الثانية).
+final _dartFilesPhrase = RegExp(r'\*\*([٠-٩]+) ملفَّ فحص\*\*');
+final _unitFilesPhrase = RegExp(r'\*\*([٠-٩]+) ملفَّ فحصِ وحدة\*\*');
+final _emuFilesPhrase = RegExp(r'\*\*([٠-٩]+) ملفّاتِ محاكٍ\*\* \(([^)]*)\)');
+
+/// **العددُ كما كتبَه الدليلُ داخلَ عبارتِه — لا أيُّ ورودٍ لأرقامِه.**
+///
+/// الصياغةُ الأولى كانت `contains(_ar(n))`، والرقمُ العاري يُرضيه أيُّ نصّ:
+/// «٣١» في «٣١ أغسطس» و«٢٣١»، و«٦» في «٢٠٦». فأُضيفَ ملفُّ وحدةٍ وملفُّ محاكٍ
+/// (٣٠←٣١ و٥←٦) والدليلُ على قديمِه والفحصُ أخضر — حارسُ بياتٍ لم يَرَ البيات.
+int _countIn(String guide, RegExp phrase, String what) {
+  final all = phrase.allMatches(guide).toList();
+  expect(all, hasLength(1),
+      reason: 'عبارةُ عددِ «$what» في الدليل: ${all.length} موضعاً لا واحد — '
+          'الفحصُ يَقرأُ العددَ منها، فغيابُها أو تكرارُها يُعميه');
+  return int.parse(all.single
+      .group(1)!
+      .split('')
+      .map((d) => d.codeUnitAt(0) - 0x0660)
+      .join());
+}
+
+/// قسمٌ من الدليل: من عنوانِه إلى العنوانِ التالي (`##` أو `###`).
+String _section(String guide, String heading) {
+  final i = guide.indexOf(heading);
+  expect(i, greaterThan(-1), reason: 'القسمُ «$heading» غائبٌ عن الدليل');
+  expect(guide.indexOf(heading, i + 1), -1, reason: '«$heading» ليس فريداً');
+  final next = RegExp(r'^#{2,3} ', multiLine: true)
+      .firstMatch(guide.substring(i + heading.length));
+  return next == null
+      ? guide.substring(i)
+      : guide.substring(i, i + heading.length + next.start);
 }
 
 /// العددُ بالكلماتِ العربيّةِ كما يُكتَبُ في النصِّ الجاري (لا بالأرقام).

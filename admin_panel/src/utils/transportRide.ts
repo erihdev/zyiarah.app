@@ -17,6 +17,8 @@ export interface TransportLegView {
   driverPlate: string | null;
   etaMinutes: number | null;
   error: string | null;
+  /** مَن يَنقلُ الساق: `fleet` (سائقو المؤسّسة)، `mowasalat`، `simulator`. */
+  provider: string | null;
 }
 
 function nonEmpty(v: unknown): string | null {
@@ -47,7 +49,18 @@ export function transportLegOf(
     driverPlate: d ? nonEmpty(d.plate) : null,
     etaMinutes: eta,
     error: nonEmpty(r.error),
+    provider: nonEmpty(r.provider),
   };
+}
+
+/** تسميةُ الناقل — مرآةُ `transportProviderLabel` الدارتيّة. */
+export function transportProviderLabel(provider: string): string {
+  switch (provider) {
+    case 'fleet': return 'سائقو المؤسسة';
+    case 'mowasalat': return 'مواصلات';
+    case 'simulator': return 'محاكي';
+    default: return 'غير معروف';
+  }
 }
 
 /** التسميةُ العربيّةُ — لا حرفَ لاتينيّاً خامّاً في واجهةٍ عربيّة. */

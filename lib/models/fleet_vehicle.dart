@@ -74,7 +74,10 @@ class FleetVehicle {
       orderId: id,
       orderCode: pick([d['code'], d['order_code']], id.length > 6 ? id.substring(0, 6).toUpperCase() : id),
       driverId: driverId,
-      driverName: pick([d['driver_name'], d['assigned_driver']], 'سائق'),
+      // سائقُ رحلةِ النقلِ الجاريةِ هو مَن يَحملُ هذا الموقع — يَسبقُ اسمَ
+      // العاملةِ المُسنَدِ إليها الطلب.
+      driverName: pick(
+          [_rideDriverName(d), d['driver_name'], d['assigned_driver']], 'سائق'),
       clientName: pick([d['client_name'], d['userName']], 'عميل'),
       serviceName: pick([d['service_name'], d['service']], ''),
       zoneName: pick([d['zone_name']], ''),
@@ -83,6 +86,17 @@ class FleetVehicle {
       lng: lng,
       updatedAt: updated,
     );
+  }
+
+  static String? _rideDriverName(Map<String, dynamic> d) {
+    final t = d['transport'];
+    final leg = t is Map ? t['outbound'] : null;
+    if (leg is! Map) return null;
+    if (!const {'accepted', 'driving', 'arrived'}.contains(leg['state'])) {
+      return null;
+    }
+    final driver = leg['driver'];
+    return driver is Map ? driver['name'] as String? : null;
   }
 
   bool get isWorking => status == 'in_progress';

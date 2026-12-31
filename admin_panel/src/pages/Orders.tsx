@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { formatSarAny } from '../utils/money';
-import { currentTransportLeg, transportStateLabel, transportStateClass } from '../utils/transportRide';
+import { currentTransportLeg, transportStateLabel, transportStateClass, transportProviderLabel } from '../utils/transportRide';
 import { Search, Filter, MoreVertical, CheckCircle2, Clock, XCircle, Package, UserCheck, X, Loader2, CalendarClock, Undo2 } from 'lucide-react';
 import {
     collection, onSnapshot, query, orderBy, where, limit, doc, Timestamp, updateDoc, runTransaction,
@@ -549,10 +549,10 @@ export default function Orders() {
                                         </td>
                                         <td className="px-6 py-4">
                                             {(() => {
-                                                // رحلةُ مواصلات الحاليّة (ذهابٌ ثمّ عودة) — لا شيءَ قبلَ أن تُطلَب.
+                                                // رحلةُ النقلِ الحاليّة (ذهابٌ ثمّ عودة) — لا شيءَ قبلَ أن تُطلَب.
                                                 const leg = currentTransportLeg(order as unknown as Record<string, unknown>);
                                                 if (!leg) return <span className="text-slate-300">—</span>;
-                                                const title = [leg.driverName, leg.driverPlate, leg.driverPhone, leg.error]
+                                                const title = [leg.provider && transportProviderLabel(leg.provider), leg.driverName, leg.driverPlate, leg.driverPhone, leg.error]
                                                     .filter(Boolean).join(' — ');
                                                 return (
                                                     <span

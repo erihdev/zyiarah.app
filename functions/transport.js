@@ -14,7 +14,7 @@
 // ═══ الشكلُ على مستندِ الطلب ═══
 //
 //   transport: {
-//     outbound: {state, gen, provider, provider_ride_id, reference,
+//     outbound: {state, gen, gen_seq, provider, provider_ride_id, reference,
 //                requested_at, pickup_at, driver:{name,phone,plate},
 //                eta_minutes, error, last_event_at, alerted_unaccepted},
 //     return:   {... الشكلُ نفسُه ...},
@@ -23,7 +23,19 @@
 // `state` ∈ LIVE ∪ FINAL أدناه. `gen` عدّادُ أجيالٍ: كلُّ إعادةِ طلبٍ (تغيُّرُ
 // الموعد، تغيُّرُ العاملة، إعادةٌ يدويّةٌ من الإدارة) تَزيدُه، والمرجعُ
 // `orderId:leg:gen` يُرسَلُ للشريك ويَعودُ في حدثِه — فحدثٌ عن جيلٍ قديمٍ
-// يُهمَل بدلَ أن يَطمسَ الجيلَ الحيّ.
+// يُهمَل بدلَ أن يَطمسَ الجيلَ الحيّ. و`gen_seq` أعلى جيلٍ حُجِزَ ولو أُعيدت
+// الساقُ بعدَه إلى جيلٍ أسبق (تحويلٌ لم يَتمّ): الجيلُ لا يُعادُ استعمالُه،
+// فمعرّفاتُ الرحلاتِ مشتقّةٌ منه.
+//
+// ═══ الاستبدالُ نوعان ═══
+//
+// **إلغاءٌ ثمّ طلب** (الأصل): تغيُّرُ الموعدِ أو العاملة، اعتذارُ سائقٍ، سائقٌ
+// أُوقِف، وإعادةُ المحاولةِ بلا اختيارِ مزوّد — الرحلةُ القائمةُ لم تَعُد صالحةً
+// أصلاً، فتُلغى أوّلاً. و**طلبٌ ثمّ إلغاء** (`deps.keepPrevious`): التحويلُ من
+// مزوّدٍ إلى آخرَ والرحلةُ القائمةُ ما زالت صالحةً — تَبقى حتى تَقومَ بديلتُها،
+// فإن تَعذّرتِ البديلةُ أُعيدت الساقُ إليها كما كانت (`outcome: "kept"`) ولا
+// يَبقى الطلبُ بلا رحلة. والقاعدةُ: السابقةُ تَنتهي **مُعادةً أو مُلغاةً**، لا
+// الاثنتَين ولا لا شيء.
 //
 // ═══ لماذا مُشغّلٌ لا نداءٌ داخلَ المُسنِد ═══
 //
@@ -69,6 +81,15 @@ const STATE_RANK = Object.freeze({
 const PRE_TRIP_STATUSES = Object.freeze(["scheduled", "assigned", "accepted"]);
 const DEFAULT_LEAD_MINUTES = 45;
 const UNACCEPTED_ALERT_MINUTES = 60;
+/**
+ * مَن يَنقل: الشريكُ وحدَه (السلوكُ القائمُ وهو الافتراض)، أو سائقو المؤسّسةِ
+ * أوّلاً ثمّ الشريكُ بعدَ المهلة، أو سائقو المؤسّسةِ وحدَهم (طلبُ المالكِ
+ * 2026-12-25). قيمةٌ مجهولةٌ ⇒ الافتراض.
+ */
+const DISPATCH_POLICIES = Object.freeze(["partner_only", "own_first", "own_only"]);
+const DEFAULT_OWN_ACCEPT_MINUTES = 10;
+/** ساقٌ بدأت فعلاً أو انتهت بنجاح: لا يُعادُ طلبُها ولا تُحوَّل. */
+const UNDERWAY_STATES = Object.freeze(["driving", "arrived", "completed"]);
 const ADMIN_ROLES = Object.freeze(["super_admin", "orders_manager"]);
 /**
  * حالةُ الطلبِ التي تَستدعيها حالةُ رحلةِ **الذهاب** — والانتقالُ إلى الأمامِ
@@ -114,7 +135,7 @@ const mowasalatProvider = {
  * يَعني **لا نقلَ** — فالنشرُ آمنٌ قبلَ أن يَقرّرَ المالكُ التفعيل.
  * @param {object|null|undefined} raw بياناتُ `system_configs/transport`
  * @return {{enabled:boolean, provider:string, hq:{lat:number,lng:number,label:string}|null,
- *   leadMinutes:number, baseUrl:string}}
+ *   leadMinutes:number, baseUrl:string, dispatchPolicy:string, ownAcceptMinutes:number}}
  */
 function normalizeConfig(raw) {
   const d = raw && typeof raw === "object" ? raw : {};
@@ -123,12 +144,15 @@ function normalizeConfig(raw) {
     {lat: loc.latitude, lng: loc.longitude, label: String(d.hq_label || "مقر المؤسسة")} :
     null;
   const lead = Number(d.lead_minutes);
+  const own = Number(d.own_accept_minutes);
   return {
     enabled: d.enabled === true,
     provider: d.provider === "simulator" ? "simulator" : "mowasalat",
     hq,
     leadMinutes: Number.isFinite(lead) && lead > 0 ? lead : DEFAULT_LEAD_MINUTES,
     baseUrl: String(d.api_base_url || ""),
+    dispatchPolicy: DISPATCH_POLICIES.includes(d.dispatch_policy) ? d.dispatch_policy : "partner_only",
+    ownAcceptMinutes: Number.isInteger(own) && own >= 1 && own <= 1440 ? own : DEFAULT_OWN_ACCEPT_MINUTES,
   };
 }
 
@@ -144,7 +168,9 @@ async function readConfig(db) {
 
 /**
  * اختيارُ المزوّد. مواصلات بلا مفتاحٍ أو عنوانٍ ⇒ `null` (مُعطَّل عمليّاً
- * ويُقالُ ذلك في السجلّ) — لا سقوطَ صامتاً إلى المحاكي.
+ * ويُقالُ ذلك في السجلّ) — لا سقوطَ صامتاً إلى المحاكي. وعنوانٌ ليس
+ * `https://` كغيابِه: المفتاحُ الحاملُ يُرسَلُ في ترويسةِ كلِّ نداء، فلا
+ * يَخرجُ على قناةٍ مكشوفةٍ ولو حفظَ الإعدادَ محرِّرٌ قديمٌ لا يَفحص.
  * @param {object} cfg إعداداتٌ مُطبَّعة
  * @param {{apiKey?:string}} secrets
  * @return {{name:string, api:object, cfg:object}|null}
@@ -152,8 +178,63 @@ async function readConfig(db) {
 function selectProvider(cfg, secrets) {
   if (cfg.provider === "simulator") return {name: "simulator", api: simulatorProvider, cfg: {}};
   const apiKey = secrets && secrets.apiKey;
-  if (!apiKey || !cfg.baseUrl) return null;
+  if (!apiKey || !/^https:\/\//i.test(cfg.baseUrl)) return null;
   return {name: "mowasalat", api: mowasalatProvider, cfg: {baseUrl: cfg.baseUrl, apiKey}};
+}
+
+/**
+ * مَن يُطلَبُ منه أوّلاً، ومَن يُحوَّلُ إليه، وخريطةُ المزوّدين بأسمائهم
+ * (رحلةٌ قائمةٌ تُلغى عندَ **مزوّدِها هي** ولو تَغيّرتِ السياسةُ بعدَها).
+ * @param {object} cfg إعداداتٌ مُطبَّعة
+ * @param {{apiKey?:string}} secrets
+ * @param {{name:string, api:object, cfg:object}} own مزوّدُ سائقي المؤسّسة
+ * @return {{provider:object|null, fallback:object|null, partner:object|null, providers:object}}
+ */
+function resolveProviders(cfg, secrets, own) {
+  const partner = selectProvider(cfg, secrets);
+  const providers = {
+    [own.name]: own,
+    simulator: selectProvider({...cfg, provider: "simulator"}, secrets),
+    mowasalat: selectProvider({...cfg, provider: "mowasalat"}, secrets),
+  };
+  if (cfg.dispatchPolicy === "own_only") return {provider: own, fallback: null, partner, providers};
+  if (cfg.dispatchPolicy === "own_first") return {provider: own, fallback: partner, partner, providers};
+  return {provider: partner, fallback: null, partner, providers};
+}
+
+/**
+ * إلغاءُ رحلةِ ساقٍ عندَ مزوّدِها. مزوّدٌ لم يَعُد مهيّأً ⇒ فشلٌ يُنبَّهُ عنه،
+ * لا سكوتٌ يَتركُ سيارةً في الطريقِ بلا طلب.
+ * @param {object} deps
+ * @param {object} l بياناتُ الساق
+ * @return {Promise<boolean>} هل أُبلِغَ المزوّد
+ */
+async function cancelAtProvider(deps, l) {
+  if (!l.provider_ride_id) return true;
+  let p = deps.provider;
+  if (deps.providers) {
+    p = deps.providers[l.provider] || null;
+    if (!p) return false;
+  }
+  if (!p) return true;
+  try {
+    return (await p.api.cancelRide(p.cfg, l.provider_ride_id)).ok;
+  } catch (e) {
+    console.warn(`[transport] cancelRide ${l.provider_ride_id} failed: ${e.message}`);
+    return false;
+  }
+}
+
+/**
+ * ما يُقالُ للإدارةِ حين يَتعذّرُ إلغاءُ رحلةِ هذه الساق — من مزوّدِها هي
+ * (`cancelFailedHint`)، أو null للنصِّ العامّ.
+ * @param {object} deps
+ * @param {object} l بياناتُ الساق
+ * @return {string|null}
+ */
+function cancelFailedHintOf(deps, l) {
+  const p = deps.providers ? deps.providers[l.provider] : deps.provider;
+  return (p && p.cancelFailedHint) || null;
 }
 
 /**
@@ -187,6 +268,36 @@ function serviceMs(order) {
 }
 
 /**
+ * هل حالةُ الطلبِ إلغاء؟ تعريفٌ واحدٌ يَقرؤه `decide` (متى تُلغى الرحلات) و
+ * `legNeeded` (هل ما زالت الرحلةُ مطلوبة) — فلا يَختلفان على طلبٍ بعينِه.
+ * @param {string|undefined} status
+ * @return {boolean}
+ */
+function isCancelledStatus(status) {
+  return status === "cancelled";
+}
+
+/**
+ * هل ما زالت هذه الساقُ مطلوبةً للطلبِ **كما هو الآن**؟ نقيّ.
+ *   "no"     الطلبُ أُلغي أو فُكَّ إسنادُه: لا رحلةَ له.
+ *   "yes"    مطلوبة.
+ *   "served" (الذهابُ وحدَه) الخدمةُ بدأت أو انتهت: العاملاتُ وصلن.
+ *   "hold"   حالةٌ لا تُقرِّرُ شيئاً: لا تُمَسُّ الرحلةُ ولا تُعرَضُ ولا تُحوَّل.
+ * @param {object|null|undefined} order
+ * @param {string} leg
+ * @return {string}
+ */
+function legNeeded(order, leg) {
+  if (!order || isCancelledStatus(order.status) || !order.driver_id) return "no";
+  if (leg === "outbound") {
+    if (PRE_TRIP_STATUSES.includes(order.status) || order.status === "on_the_way") return "yes";
+    if (order.status === "in_progress" || order.status === "completed") return "served";
+    return "hold";
+  }
+  return order.status === "completed" ? "yes" : "hold";
+}
+
+/**
  * القرارُ الصِّرف: ما الذي يَستدعيه تغيُّرُ الطلب؟ نقيٌّ ليُختبَرَ جدولاً.
  * @param {object|null} before
  * @param {object|null} after
@@ -207,7 +318,7 @@ function decide(before, after, nowMs) {
   const bMs = serviceMs(b);
   const aMs = serviceMs(a);
   const dateChanged = bMs !== null && aMs !== null && bMs !== aMs;
-  const cancelledNow = b.status !== "cancelled" && a.status === "cancelled";
+  const cancelledNow = !isCancelledStatus(b.status) && isCancelledStatus(a.status);
   const driverRemoved = hadDriver && !hasDriver;
   const completedNow = b.status !== "completed" && a.status === "completed";
 
@@ -280,6 +391,7 @@ function buildRideRequest(order, cfg, leg, gen, orderId, nowMs) {
   const count = workerCount(order);
   return {
     reference: `${orderId}:${leg}:${gen}`,
+    orderId, leg, gen, code, zoneName: String(order.zone_name || ""),
     pickup: leg === "outbound" ? hq : client,
     dropoff: leg === "outbound" ? client : hq,
     pickupAt: new Date(pickupMs).toISOString(),
@@ -318,9 +430,11 @@ function workerCount(order) {
  * @param {boolean} replace
  * @param {string} providerName
  * @param {Date} now
+ * @param {Function} [guard] شرطٌ على الساقِ القائمةِ يُفحَصُ **داخلَ المعاملة**
+ *   (التحويلُ بعدَ المهلةِ لا يَخطفُ رحلةً قَبِلَها سائقٌ في اللحظةِ نفسِها)
  * @return {Promise<{gen:number, previous:object|null, order:object}|null>}
  */
-async function claimLeg(db, orderId, leg, replace, providerName, now) {
+async function claimLeg(db, orderId, leg, replace, providerName, now, guard) {
   const ref = db.collection("orders").doc(orderId);
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
@@ -328,7 +442,10 @@ async function claimLeg(db, orderId, leg, replace, providerName, now) {
     const order = snap.data();
     const prev = legOf(order, leg);
     if (isLive(prev) && !replace) return null;
-    const gen = ((prev && Number(prev.gen)) || 0) + 1;
+    if (guard && !guard(prev, order)) return null;
+    // الجيلُ لا يُعادُ استعمالُه: ساقٌ أُعيدت إلى جيلٍ أسبق تَحملُ في `gen_seq`
+    // أعلى ما حُجِز، والجديدُ فوقَه.
+    const gen = Math.max((prev && Number(prev.gen)) || 0, (prev && Number(prev.gen_seq)) || 0) + 1;
     tx.update(ref, {
       [`transport.${leg}`]: {
         state: "requesting", gen, provider: providerName,
@@ -341,6 +458,18 @@ async function claimLeg(db, orderId, leg, replace, providerName, now) {
     });
     return {gen, previous: prev, order};
   });
+}
+
+/**
+ * حقولُ ساقٍ بمفاتيحِها المنقَّطة — لمن يَكتبُ الساقَ داخلَ معاملتِه هو.
+ * @param {string} leg
+ * @param {object} patch حقولٌ داخلَ `transport.{leg}`
+ * @return {object}
+ */
+function legPatch(leg, patch) {
+  const upd = {};
+  for (const [k, v] of Object.entries(patch)) upd[`transport.${leg}.${k}`] = v;
+  return upd;
 }
 
 /**
@@ -359,42 +488,115 @@ async function patchLeg(db, orderId, leg, gen, patch) {
     if (!snap.exists) return false;
     const cur = legOf(snap.data(), leg);
     if (!cur || Number(cur.gen) !== gen) return false;
+    tx.update(ref, legPatch(leg, patch));
+    return true;
+  });
+}
+
+/**
+ * تثبيتُ نتيجةِ الإنشاءِ الناجح. قد يَسبقُنا حدثٌ (سائقٌ قَبِلَ، أو ويب هوك)
+ * والحالةُ ما زالت `requesting`، فلا تَرجِعُ الكتابةُ بحالةٍ تقدّمت ولا
+ * تَطمسُ سائقَها.
+ * @param {object} db
+ * @param {string} orderId
+ * @param {string} leg
+ * @param {number} gen
+ * @param {object} patch
+ * @return {Promise<boolean>} هل الساقُ حيّةٌ على هذا الجيل — وإلّا فالرحلةُ يتيمةٌ وتُلغى
+ */
+async function settleCreated(db, orderId, leg, gen, patch) {
+  const ref = db.collection("orders").doc(orderId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const cur = snap.exists ? legOf(snap.data(), leg) : null;
+    if (!cur || Number(cur.gen) !== gen || ["cancelled", "failed"].includes(cur.state)) return false;
+    const advanced = (STATE_RANK[cur.state] || 0) > (STATE_RANK[patch.state] || 0);
     const upd = {};
-    for (const [k, v] of Object.entries(patch)) upd[`transport.${leg}.${k}`] = v;
+    for (const [k, v] of Object.entries(patch)) {
+      if (advanced && (k === "state" || k === "driver")) continue;
+      upd[`transport.${leg}.${k}`] = v;
+    }
     tx.update(ref, upd);
     return true;
   });
 }
 
 /**
+ * ردُّ الساقِ إلى رحلتِها السابقةِ بعدَ تحويلٍ لم يَتمّ. لا تُرَدُّ إلّا إن بقيت
+ * كما حجزناها (`requesting` على جيلِنا) **و**الطلبُ ما زال له رحلة: طلبٌ أُلغي
+ * ونحن ننتظرُ المزوّدَ لا تُعادُ له رحلةٌ حيّة — مُشغّلُ الإلغاءِ قرأَ الساقَ بلا
+ * معرّفِ رحلةٍ فلن يُلغيَها هو — فتُكتَبُ ساقُنا `cancelled` في المعاملةِ نفسِها.
+ * @param {object} db
+ * @param {string} orderId
+ * @param {string} leg
+ * @param {number} gen الجيلُ الذي حجزناه
+ * @param {object} previous الساقُ كما كانت قبلَ الحجز
+ * @param {Date} now
+ * @return {Promise<string>} "restored" | "unneeded" | "changed"
+ */
+async function restoreLeg(db, orderId, leg, gen, previous, now) {
+  const ref = db.collection("orders").doc(orderId);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const order = snap.exists ? snap.data() : null;
+    const cur = legOf(order, leg);
+    if (!cur || Number(cur.gen) !== gen || cur.state !== "requesting") return "changed";
+    if (legNeeded(order, leg) === "no") {
+      tx.update(ref, legPatch(leg, {state: "cancelled", last_event_at: now}));
+      return "unneeded";
+    }
+    tx.update(ref, {[`transport.${leg}`]: {...previous, gen_seq: gen}});
+    return "restored";
+  });
+}
+
+/**
  * طلبُ رحلةٍ لساقٍ: حجزٌ ثمّ إلغاءُ السابقةِ (إن حيّة) ثمّ النداء. الفشلُ
  * يُكتَبُ `failed` **ويُنبَّهُ عنه** — لا دفنَ صامتاً (قاعدةُ `refund_engine`).
+ *
+ * وبـ`deps.keepPrevious` (والسابقةُ حيّةٌ ولها معرّفُ رحلة) يَنعكسُ الترتيب:
+ * تَبقى السابقةُ حتى تَقومَ البديلة. قامت ⇒ تُلغى السابقةُ دائماً. تَعذّرت ⇒
+ * تُرَدُّ الساقُ إليها ويُعادُ `{outcome: "kept", error, retryable}` — بلا
+ * `failed` وبلا تنبيهٍ وبلا سلسلةِ بديل: المُنادي هو مَن يُخبِر.
  * @param {object} db
  * @param {string} orderId
  * @param {string} leg
  * @param {boolean} replace
- * @param {{cfg:object, provider:object, queuePush:Function, now:Date}} deps
- * @return {Promise<{outcome:string, gen?:number}>}
+ * @param {{cfg:object, provider:object, fallback?:object, providers?:object,
+ *   keepPrevious?:boolean, queuePush:Function, now:Date}} deps
+ * @param {Function} [guard] شرطُ `claimLeg`
+ * @return {Promise<{outcome:string, gen?:number, error?:string, retryable?:boolean}>}
+ *   outcome ∈ noop | requested | failed | superseded | kept
  */
-async function requestLeg(db, orderId, leg, replace, deps) {
+async function requestLeg(db, orderId, leg, replace, deps, guard) {
   const {cfg, provider, queuePush, now} = deps;
-  const claim = await claimLeg(db, orderId, leg, replace, provider.name, now);
+  const claim = await claimLeg(db, orderId, leg, replace, provider.name, now, guard);
   if (!claim) return {outcome: "noop"};
   const {gen, previous, order} = claim;
   const code = order.code || orderId;
+  const keep = deps.keepPrevious === true && isLive(previous) && !!previous.provider_ride_id;
 
-  if (previous && isLive(previous) && previous.provider_ride_id) {
-    try {
-      await provider.api.cancelRide(provider.cfg, previous.provider_ride_id);
-    } catch (e) {
-      console.warn(`[transport] cancel of superseded ride failed ${orderId}/${leg}: ${e.message}`);
+  const dropPrevious = async () => {
+    if (await cancelAtProvider(deps, previous)) return;
+    await notifyCancelFailed(queuePush, orderId, code, leg, cancelFailedHintOf(deps, previous));
+  };
+  // وضعُ الإبقاء: البديلةُ تَعذّرت. تُرَدُّ الساقُ إلى السابقة؛ وإن تَغيّرت ونحن
+  // ننتظر (أُلغيَ الطلبُ أو حُجِزَ جيلٌ آخر) فالسابقةُ يتيمةٌ وتُلغى.
+  const giveBack = async (error, retryable) => {
+    if (await restoreLeg(db, orderId, leg, gen, previous, now) === "restored") {
+      return {outcome: "kept", gen, error, retryable};
     }
-  }
+    await dropPrevious();
+    return {outcome: "superseded", gen};
+  };
+
+  if (!keep && previous && isLive(previous)) await dropPrevious();
 
   const req = buildRideRequest(order, cfg, leg, gen, orderId, now.getTime());
   if (!req) {
     const why = !cfg.hq ? "لا موقعَ مقرٍّ في الإعدادات" :
       (!order.location ? "الطلب بلا موقع" : "الطلب بلا موعد");
+    if (keep) return giveBack(why, false);
     await patchLeg(db, orderId, leg, gen, {state: "failed", error: why, last_event_at: now});
     await queuePush("ADMIN_BROADCAST", "تعذّر طلب رحلة التوصيل 🚐",
         `الطلب #${code}: لم تُطلب رحلة ${leg === "outbound" ? "الذهاب" : "العودة"} — ${why}.`,
@@ -408,20 +610,37 @@ async function requestLeg(db, orderId, leg, replace, deps) {
   } catch (e) {
     res = {ok: false, httpStatus: 0, rideId: null, status: null, result: {error: e.message}};
   }
+  const refusal = (res.result && (res.result.message || res.result.error)) || "رفض المزوّد";
+  if (!res.ok && keep) {
+    // يُعادُ المحاولةُ لاحقاً فيما قد يَزول (شبكةٌ، مهلةٌ، ازدحامٌ، عطلُ خادم)،
+    // لا فيما يَرفضُه المزوّدُ رفضاً (مفتاحٌ خاطئ، طلبٌ لا يَقبله).
+    const http = Number(res.httpStatus) || 0;
+    return giveBack(String(http > 0 ? `${refusal} (HTTP ${http})` : refusal).slice(0, 300),
+        http === 0 || http === 429 || http >= 500);
+  }
+  if (!res.ok && deps.fallback) {
+    // الأوّلُ تَعذّرَ (لا سائقَ نشطاً مثلاً) ولنا بديل: يُطلَبُ فوراً بلا
+    // انتظارِ مهلةٍ لا معنى لها.
+    console.warn(`[transport] ${provider.name} failed for ${orderId}/${leg} — handing over`);
+    return requestLeg(db, orderId, leg, true, {...deps, provider: deps.fallback, fallback: null},
+        (cur) => !!cur && Number(cur.gen) === gen && cur.state === "requesting");
+  }
   if (!res.ok) {
-    const err = `HTTP ${res.httpStatus}: ${(res.result && (res.result.message || res.result.error)) || "رفض المزوّد"}`;
+    const err = `HTTP ${res.httpStatus}: ${refusal}`;
     await patchLeg(db, orderId, leg, gen, {
       state: "failed", error: String(err).slice(0, 300), pickup_at: new Date(req.pickupMs),
       last_event_at: now,
     });
     await queuePush("ADMIN_BROADCAST", "تعذّر طلب رحلة التوصيل 🚐",
-        `الطلب #${code}: رفض «${provider.name}» رحلة ${leg === "outbound" ? "الذهاب" : "العودة"}` +
+        `الطلب #${code}: لم تُطلب رحلة ${leg === "outbound" ? "الذهاب" : "العودة"} من «${provider.label || provider.name}»` +
         ` — ${err}. احجزها يدويّاً أو أعد المحاولة من تفاصيل الطلب.`,
         "admin_transport_alert", {orderId, leg}, ADMIN_ROLES).catch(() => {});
     return {outcome: "failed", gen};
   }
+  // البديلةُ قامت: السابقةُ تُلغى الآن أيّاً كان ما يَلي — لا رحلتانِ لساقٍ واحدة.
+  if (keep) await dropPrevious();
   const d = res.result && res.result.driver;
-  await patchLeg(db, orderId, leg, gen, {
+  const settled = await settleCreated(db, orderId, leg, gen, {
     state: res.status || "requested",
     provider_ride_id: res.rideId,
     pickup_at: new Date(req.pickupMs),
@@ -430,43 +649,65 @@ async function requestLeg(db, orderId, leg, replace, deps) {
     ...(d ? {driver: {name: String(d.name || ""), phone: String(d.phone || ""),
       plate: String(d.plate || "")}} : {}),
   });
+  if (!settled) {
+    // أُلغيَ الطلبُ أو استُبدِلَ الجيلُ ونحن ننتظرُ المزوّد: الإلغاءُ لم يَجِد
+    // معرّفَ رحلةٍ ليُلغيَه، فلولا هذا لتَحرّكت سيارةٌ لطلبٍ أُلغي.
+    const created = {provider: provider.name, provider_ride_id: res.rideId};
+    if (!await cancelAtProvider(deps, created)) {
+      await notifyCancelFailed(queuePush, orderId, code, leg, cancelFailedHintOf(deps, created));
+    }
+    return {outcome: "superseded", gen};
+  }
   return {outcome: "requested", gen};
+}
+
+/**
+ * @param {Function} queuePush
+ * @param {string} orderId
+ * @param {string} code
+ * @param {string} leg
+ * @param {string|null} [hint] ما يَقولُه مزوّدُ الرحلةِ عن إلغائها المتعذّر؛
+ *   غيابُه ⇒ النصُّ العامّ (شريكٌ خارجيٌّ لا يُلغى عندَه إلّا بيدٍ)
+ * @return {Promise<void>}
+ */
+async function notifyCancelFailed(queuePush, orderId, code, leg, hint) {
+  const legAr = leg === "outbound" ? "الذهاب" : "العودة";
+  await queuePush("ADMIN_BROADCAST", "تعذّر إلغاء رحلة التوصيل 🚐",
+      hint ? `الطلب #${code}: تعذّر إلغاء رحلة ${legAr} — ${hint}` :
+        `الطلب #${code}: لم يَقبل المزوّد إلغاء رحلة ${legAr} — ألغِها يدويّاً.`,
+      "admin_transport_alert", {orderId, leg}, ADMIN_ROLES).catch(() => {});
 }
 
 /**
  * إلغاءُ السيقانِ الحيّة — تُكتَبُ `cancelled` حتى لو فشلَ النداء (الطلبُ
  * نفسُه أُلغي، فلا معنى لرحلةٍ «حيّة» عليه)، ويُنبَّهُ عن الفشل.
+ *
+ * ومستندٌ **حُذف** لا ساقَ فيه تُرقَّع، لكنّ رحلاتِه ما زالت قائمةً عندَ
+ * مزوّديها: تُلغى مما كان عليه قبلَ الحذف (`gone`) — كانت الدالّةُ تَعودُ هنا
+ * بلا شيءٍ فتَتحرّكُ سيارةٌ لطلبٍ لم يَعُد موجوداً.
  * @param {object} db
  * @param {string} orderId
  * @param {string[]} legs
  * @param {{provider:object|null, queuePush:Function, now:Date}} deps
+ * @param {object|null} [gone] بياناتُ الطلبِ قبلَ حذفِه
  * @return {Promise<void>}
  */
-async function cancelLegs(db, orderId, legs, deps) {
-  const {provider, queuePush, now} = deps;
+async function cancelLegs(db, orderId, legs, deps, gone) {
+  const {queuePush, now} = deps;
   const ref = db.collection("orders").doc(orderId);
   const snap = await ref.get();
-  if (!snap.exists) return;
-  const order = snap.data();
+  const order = snap.exists ? snap.data() : (gone || null);
+  if (!order) return;
   for (const leg of legs) {
     const l = legOf(order, leg);
     if (!isLive(l)) continue;
-    let ok = true;
-    if (l.provider_ride_id && provider) {
-      try {
-        const r = await provider.api.cancelRide(provider.cfg, l.provider_ride_id);
-        ok = r.ok;
-      } catch {
-        ok = false;
-      }
+    const ok = await cancelAtProvider(deps, l);
+    if (snap.exists) {
+      await patchLeg(db, orderId, leg, Number(l.gen), {state: "cancelled", last_event_at: now,
+        ...(ok ? {} : {error: "تعذّر إبلاغ المزوّد بالإلغاء"})});
     }
-    await patchLeg(db, orderId, leg, Number(l.gen), {state: "cancelled", last_event_at: now,
-      ...(ok ? {} : {error: "تعذّر إبلاغ المزوّد بالإلغاء"})});
     if (!ok) {
-      await queuePush("ADMIN_BROADCAST", "تعذّر إلغاء رحلة التوصيل 🚐",
-          `الطلب #${order.code || orderId}: لم يَقبل المزوّد إلغاء رحلة ` +
-          `${leg === "outbound" ? "الذهاب" : "العودة"} — ألغِها يدويّاً.`,
-          "admin_transport_alert", {orderId, leg}, ADMIN_ROLES).catch(() => {});
+      await notifyCancelFailed(queuePush, orderId, order.code || orderId, leg, cancelFailedHintOf(deps, l));
     }
   }
 }
@@ -484,7 +725,7 @@ async function handleOrderChange(db, change, deps) {
   const done = [];
   for (const act of actions) {
     if (act.type === "cancel") {
-      await cancelLegs(db, orderId, act.legs, deps);
+      await cancelLegs(db, orderId, act.legs, deps, after ? null : before);
       done.push({...act});
     } else if (act.type === "request") {
       if (!deps.cfg.enabled || !deps.provider) {
@@ -503,7 +744,9 @@ async function handleOrderChange(db, change, deps) {
  * غيرِ الحيّ يُهمَل؛ وحدثٌ أدنى رتبةً من المكتوبِ لا يَرجِعُ به.
  * @param {object} db
  * @param {object} ev ناتجُ `mowasalat.parseWebhookEvent`
- * @param {{queuePush:Function, now:Date, GeoPoint?:Function}} deps
+ * @param {{queuePush:Function, now:Date, GeoPoint?:Function, providerName?:string,
+ *   join?:{read:Function, write:Function}}} deps `join` يَضُمُّ مستنداً ثانياً إلى
+ *   المعاملةِ نفسِها (رحلةُ سائقِ المؤسّسة): `read` تُعيدُ سببَ رفضٍ أو null
  * @return {Promise<{applied:boolean, reason?:string, orderId?:string, leg?:string, state?:string,
  *   orderStatusTo?:string|null}>}
  */
@@ -527,9 +770,16 @@ async function applyRideEvent(db, ev, deps) {
     if (cur.provider_ride_id && ev.rideId && cur.provider_ride_id !== ev.rideId) {
       return {applied: false, reason: "ride_mismatch"};
     }
+    if (deps.providerName && cur.provider && cur.provider !== deps.providerName) {
+      return {applied: false, reason: "provider_mismatch"};
+    }
     if (FINAL_STATES.includes(cur.state)) return {applied: false, reason: "already_final"};
     if ((STATE_RANK[ev.status] || 0) < (STATE_RANK[cur.state] || 0)) {
       return {applied: false, reason: "regress"};
+    }
+    if (deps.join) {
+      const refusal = await deps.join.read(tx, order);
+      if (refusal) return {applied: false, reason: refusal};
     }
     const prevState = cur.state;
     const upd = {
@@ -546,6 +796,7 @@ async function applyRideEvent(db, ev, deps) {
     if (ev.location && leg === "outbound" && LIVE_STATES.includes(ev.status) && GeoPoint) {
       upd.driver_location = new GeoPoint(ev.location.lat, ev.location.lng);
       upd[`transport.${leg}.location`] = ev.location;
+      upd.last_location_update = now;
     }
     // التطبيقُ هو المنسّق: رحلةُ الذهابِ تُحرّكُ حالةَ الطلبِ إلى الأمام.
     const prog = leg === "outbound" ? ORDER_PROGRESS_BY_RIDE[ev.status] : null;
@@ -560,6 +811,7 @@ async function applyRideEvent(db, ev, deps) {
       }
     }
     tx.update(ref, upd);
+    if (deps.join) deps.join.write(tx, order);
     return {applied: true, orderId, leg, state: ev.status, prevState, orderStatusTo,
       driverUid: order.driver_id || null, code: order.code || orderId};
   });
@@ -572,7 +824,7 @@ async function applyRideEvent(db, ev, deps) {
     await queuePush(out.driverUid, "تأكّدت رحلة " + legAr + " 🚐",
         `سيارة التوصيل لطلب #${out.code} مؤكّدة${dn}.`,
         "driver_transport", {orderId, leg}).catch(() => {});
-  } else if (out.driverUid && ev.status === "arrived") {
+  } else if (out.driverUid && ev.status === "arrived" && out.prevState !== "arrived") {
     await queuePush(out.driverUid, "وصلت سيارة التوصيل 🚐",
         `سيارة ${legAr} لطلب #${out.code} بانتظارك الآن.`,
         "driver_transport", {orderId, leg}).catch(() => {});
@@ -701,17 +953,24 @@ module.exports = {
   ADMIN_ROLES,
   ORDER_PROGRESS_BY_RIDE,
   AUTO_COMPLETED_BY,
+  DISPATCH_POLICIES,
+  DEFAULT_OWN_ACCEPT_MINUTES,
+  UNDERWAY_STATES,
   simulatorProvider,
   mowasalatProvider,
   normalizeConfig,
   readConfig,
   selectProvider,
+  resolveProviders,
   legOf,
   isLive,
+  legNeeded,
   decide,
   buildRideRequest,
   workerCount,
   claimLeg,
+  legPatch,
+  patchLeg,
   requestLeg,
   cancelLegs,
   handleOrderChange,

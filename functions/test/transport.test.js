@@ -16,6 +16,10 @@
 //     ولا عنوانَ لمواصلات ولا ترويسةَ مصادقةٍ خارجَ `mowasalat_api.js`.
 // (ز) `mowasalat_api`: التوقيعُ يَفشلُ مُغلَقاً، والتحليلُ متسامح، ولا رميَ
 //     على حالةِ HTTP، و404 عندَ الإلغاءِ يُقرَأُ «أُلغيت».
+// (ط) التحويلُ بالإبقاء (`keepPrevious`): البديلةُ تُطلَبُ أوّلاً، والسابقةُ
+//     تنتهي **مَردودةً أو ملغاةً** — لا كلاهما ولا لا شيء — والجيلُ لا يُعاد.
+// (ي) ما حولَه: عنوانٌ ليس https كغيابِه، وطلبٌ حُذِفَ تُلغى رحلتُه، ونصُّ
+//     «تعذّر الإلغاء» من مزوّدِ الرحلة، و`legNeeded` جدولاً.
 //
 // العقدُ مع مواصلات **افتراضيٌّ** حتى تَصِلَ وثائقُهم؛ ما يُثبَّتُ هنا هو
 // سلوكُنا نحن حيالَ أيِّ ردّ، لا شكلُ ردِّهم.
@@ -621,6 +625,39 @@ tAsync("(ز٣) لا رميَ على حالةِ HTTP، والتحليلُ متس�
   }
 });
 
+tAsync("(ز٤) لكلِّ نداءٍ مهلة: مزوّدٌ معلَّقٌ لا يُعلِّقُ المُشغّلَ ولا المكنسة", async () => {
+  const realFetch = global.fetch;
+  const realTimeout = AbortSignal.timeout;
+  const asked = [];
+  const passed = [];
+  try {
+    AbortSignal.timeout = (ms) => {
+      const signal = {ms};
+      asked.push(signal);
+      return signal;
+    };
+    global.fetch = async (_url, opts) => {
+      passed.push(opts.signal);
+      return {ok: true, status: 200, text: async () => "{}"};
+    };
+    const cfg = {baseUrl: "https://api.example", apiKey: "K"};
+    await mowasalat.createRide(cfg, {reference: "r", pickup: {lat: 1, lng: 2, label: "a"},
+      dropoff: {lat: 3, lng: 4, label: "b"}, pickupAt: "2026-01-01T00:00:00Z", passengerCount: 1});
+    await mowasalat.cancelRide(cfg, "x");
+    await mowasalat.getRide(cfg, "x");
+    assert.strictEqual(asked.length, 3, "الطلبُ والإلغاءُ والاستعلام");
+    for (let i = 0; i < 3; i++) {
+      assert.strictEqual(asked[i].ms, mowasalat.REQUEST_TIMEOUT_MS, `النداء ${i + 1}`);
+      assert.strictEqual(passed[i], asked[i], `النداء ${i + 1}: المهلةُ هي ما يُمرَّرُ إلى fetch`);
+    }
+    assert.ok(mowasalat.REQUEST_TIMEOUT_MS >= 5000 && mowasalat.REQUEST_TIMEOUT_MS <= 30000,
+        "أقصرُ من ردٍّ عاديٍّ تُفشِلُ السليم، وأطولُ من ذلك لا تَحمي مكنسةً تَمرُّ على رحلاتٍ عدّة");
+  } finally {
+    global.fetch = realFetch;
+    AbortSignal.timeout = realTimeout;
+  }
+});
+
 // ═══════════ (ح) التطبيقُ هو المنسّق: الحالةُ من الرحلة، والإنجازُ بالوقت ═══════════
 
 const GeoPointFake = function(lat, lng) {
@@ -744,6 +781,367 @@ t("(ح٥) المصدر: الإنجازُ الآليُّ موصولٌ بالمك�
   assert.ok(idx.includes("after.rewards_handled_by !== \"server\""), "مفتاحُ الجوائزِ تغيّر — يُراجَعُ الإنجازُ الآليّ");
   const src = fs.readFileSync(path.join(ROOT, "transport.js"), "utf8");
   assert.ok(src.includes("async function sweepAutoComplete(db,"));
+});
+
+// ═══ (ط) التحويلُ بالإبقاء: البديلةُ أوّلاً، والسابقةُ مَردودةٌ أو ملغاة ═══
+//
+// التبديلُ المعتادُ يُلغي ثمّ يَطلب (ب٣). التحويلُ بعدَ مهلةِ القبولِ عكسُه:
+// رحلةٌ قائمةٌ لم يَقبلها أحدٌ بعدُ خيرٌ من لا رحلة، فلا تُلغى حتى تَقومَ
+// بديلتُها. وما يُثبَّتُ هنا أنّ السابقةَ تنتهي بإحدى اثنتَين دائماً.
+
+/**
+ * مزوّدانِ بسجلٍّ واحدٍ يُرى فيه ترتيبُ النداءاتِ بينَهما.
+ * @param {object} [o] {own, partner}: لكلٍّ {create, createThrows, onCreate, cancel, hint}
+ * @return {object}
+ */
+function twoProviders(o) {
+  const log = [];
+  const mk = (name, c) => ({
+    name, label: name, cfg: {}, ...(c.hint ? {cancelFailedHint: c.hint} : {}),
+    api: {
+      createRide: async (_c, req) => {
+        log.push([name, "create", req.reference]);
+        if (c.onCreate) await c.onCreate(req);
+        if (c.createThrows) throw new Error("ECONNRESET");
+        return c.create ||
+          {ok: true, httpStatus: 201, rideId: `${name}_new`, status: "requested", result: {}};
+      },
+      cancelRide: async (_c, id) => {
+        log.push([name, "cancel", id]);
+        return c.cancel || {ok: true, httpStatus: 200, status: "cancelled", result: {}};
+      },
+    },
+  });
+  const own = mk("fleet", (o && o.own) || {});
+  const partner = mk("mowasalat", (o && o.partner) || {});
+  return {log, own, partner, providers: {fleet: own, mowasalat: partner}};
+}
+
+const refused = (httpStatus, message) => ({ok: false, httpStatus, rideId: null, status: null,
+  result: message ? {message} : {}});
+const NOT_CANCELLED = {ok: false, httpStatus: 500, status: null, result: {}};
+// رحلةُ ذهابٍ معروضةٌ على سائقينا لم يَقبلها أحد — ما يُحوَّلُ بعدَ المهلة.
+const HELD = {state: "requested", gen: 1, provider: "fleet", reference: "o1:outbound:1",
+  provider_ride_id: "o1_outbound_1", for_driver_id: "w1", for_service_ms: TOMORROW};
+const heldOrder = (more) => ({...BASE, transport: {outbound: {...HELD}}, ...(more || {})});
+const handOver = (db, two, q, more) => transport.requestLeg(db, "o1", "outbound", true,
+    {...deps(two.partner, q), providers: two.providers, keepPrevious: true, ...(more || {})});
+const outLeg = (db) => db._store.get("orders/o1").transport.outbound;
+const CREATE_2 = ["mowasalat", "create", "o1:outbound:2"];
+const DROP_HELD = ["fleet", "cancel", "o1_outbound_1"];
+
+tAsync("(ط١) البديلةُ تُطلَبُ أوّلاً ثمّ تُلغى السابقةُ عندَ مزوّدِها هي — والساقُ للبديلة", async () => {
+  const db = fakeDb({"orders/o1": heldOrder()});
+  const two = twoProviders();
+  const q = fakePush();
+  assert.deepStrictEqual(await handOver(db, two, q), {outcome: "requested", gen: 2});
+  assert.deepStrictEqual(two.log, [CREATE_2, DROP_HELD], "الترتيب: إنشاءٌ ثمّ إلغاء، لا العكس");
+  const leg = outLeg(db);
+  assert.deepStrictEqual(
+      {state: leg.state, gen: leg.gen, provider: leg.provider, id: leg.provider_ride_id},
+      {state: "requested", gen: 2, provider: "mowasalat", id: "mowasalat_new"});
+  assert.strictEqual(q.calls.length, 0);
+
+  // السابقةُ لم يَقبل مزوّدُها إلغاءَها: تنبيهٌ بنصِّه هو، والبديلةُ قائمة.
+  const db2 = fakeDb({"orders/o1": heldOrder()});
+  const two2 = twoProviders({own: {cancel: NOT_CANCELLED, hint: "أخبِر السائقَ هاتفيّاً."}});
+  const q2 = fakePush();
+  assert.strictEqual((await handOver(db2, two2, q2)).outcome, "requested");
+  assert.strictEqual(outLeg(db2).provider_ride_id, "mowasalat_new");
+  assert.strictEqual(q2.calls.length, 1);
+  assert.strictEqual(q2.calls[0][1], "تعذّر إلغاء رحلة التوصيل 🚐");
+  assert.strictEqual(q2.calls[0][2], "الطلب #A-1: تعذّر إلغاء رحلة الذهاب — أخبِر السائقَ هاتفيّاً.");
+});
+
+tAsync("(ط٢) تَعذّرت البديلة ⇒ الساقُ تُرَدُّ كما كانت (+gen_seq): لا إلغاءَ ولا failed ولا تنبيه", async () => {
+  const rows = [
+    // [ما جرى، ردُّ الشريك، الخطأُ المنقول، يُعادُ لاحقاً؟]
+    ["شبكةٌ أو مهلة", {createThrows: true}, "ECONNRESET", true],
+    ["ازدحام", {create: refused(429, "slow down")}, "slow down (HTTP 429)", true],
+    ["عطلُ خادم", {create: refused(500)}, "رفض المزوّد (HTTP 500)", true],
+    ["رفضٌ أدنى الخمسمئة", {create: refused(499, "closed")}, "closed (HTTP 499)", false],
+    ["طلبٌ لا يُقبَل", {create: refused(422, "bad pickup")}, "bad pickup (HTTP 422)", false],
+    ["مفتاحٌ خاطئ", {create: refused(401, "unauthorized")}, "unauthorized (HTTP 401)", false],
+    ["رسالةٌ طويلة", {create: refused(400, "x".repeat(400))}, "x".repeat(300), false],
+  ];
+  for (const [what, partner, error, retryable] of rows) {
+    const db = fakeDb({"orders/o1": heldOrder()});
+    const two = twoProviders({partner});
+    const q = fakePush();
+    assert.deepStrictEqual(await handOver(db, two, q), {outcome: "kept", gen: 2, error, retryable}, what);
+    assert.deepStrictEqual(outLeg(db), {...HELD, gen_seq: 2}, `${what}: الساقُ كما كانت`);
+    assert.deepStrictEqual(two.log, [CREATE_2], `${what}: السابقةُ لا تُلغى`);
+    assert.strictEqual(q.calls.length, 0, `${what}: الرحلةُ القائمةُ قائمة، فلا تنبيهَ فشل`);
+  }
+});
+
+tAsync("(ط٣) لا سلسلةَ بدائلَ في وضعِ الإبقاء؛ وبلا إبقاءٍ يُحوَّلُ الطلبُ الأوّلُ فوراً", async () => {
+  const db = fakeDb({"orders/o1": heldOrder()});
+  const two = twoProviders({partner: {create: refused(503)}});
+  const third = fakeProvider();
+  const q = fakePush();
+  assert.strictEqual((await handOver(db, two, q, {fallback: third})).outcome, "kept");
+  assert.deepStrictEqual(third.calls, [], "رحلةٌ قائمةٌ لا تُستبدَلُ بتجربةِ ثالث");
+  assert.deepStrictEqual(outLeg(db), {...HELD, gen_seq: 2});
+
+  // المقابل: لا رحلةَ قائمةً تُحفَظ، فتعذُّرُ الأوّلِ يُحوِّلُ إلى البديلِ في النداءِ نفسِه.
+  const db2 = fakeDb({"orders/o1": {...BASE}});
+  const first = fakeProvider({create: refused(503)});
+  const second = fakeProvider({create: {ok: true, httpStatus: 201, rideId: "s_1", status: "requested", result: {}}});
+  second.name = "second";
+  const r = await transport.requestLeg(db2, "o1", "outbound", false, {...deps(first, q), fallback: second});
+  assert.deepStrictEqual(r, {outcome: "requested", gen: 2});
+  assert.deepStrictEqual(second.calls, [["create", "o1:outbound:2"]]);
+  assert.deepStrictEqual({p: outLeg(db2).provider, id: outLeg(db2).provider_ride_id}, {p: "second", id: "s_1"});
+  assert.strictEqual(q.calls.length, 0, "تحويلٌ نجح ليس فشلاً يُنبَّهُ عنه");
+});
+
+tAsync("(ط٤) بلا مقرٍّ أو موقعٍ أو موعدٍ في وضعِ الإبقاء ⇒ تُرَدُّ الساقُ بسببٍ مقروءٍ لا يُعادُ، ولا نداءَ لمزوّد", async () => {
+  const rows = [
+    ["مقرّ", {cfg: {...CFG, hq: null}}, {}, "لا موقعَ مقرٍّ في الإعدادات"],
+    ["موقع", {}, {location: null}, "الطلب بلا موقع"],
+    ["موعد", {}, {service_date: null}, "الطلب بلا موعد"],
+  ];
+  for (const [what, depsMore, orderMore, error] of rows) {
+    const db = fakeDb({"orders/o1": heldOrder(orderMore)});
+    const two = twoProviders();
+    const q = fakePush();
+    assert.deepStrictEqual(await handOver(db, two, q, depsMore),
+        {outcome: "kept", gen: 2, error, retryable: false}, what);
+    assert.deepStrictEqual(two.log, [], what);
+    assert.deepStrictEqual(outLeg(db), {...HELD, gen_seq: 2}, what);
+    assert.strictEqual(q.calls.length, 0, what);
+  }
+});
+
+tAsync("(ط٥) الجيلُ لا يُعادُ استعمالُه: بعدَ الردِّ يَأخذُ الحجزُ التالي ما فوقَ gen_seq", async () => {
+  const db = fakeDb({"orders/o1": heldOrder()});
+  const q = fakePush();
+  assert.strictEqual((await handOver(db, twoProviders({partner: {create: refused(503)}}), q)).gen, 2);
+  assert.strictEqual(outLeg(db).gen, 1, "الساقُ عادت إلى جيلِها");
+  // المحاولةُ التالية: جيلٌ ٣ لا ٢ — حدثٌ متأخّرٌ من محاولةِ الجيلِ ٢ لا يُطابقُ رحلةً أخرى.
+  const ok = twoProviders();
+  assert.deepStrictEqual(await handOver(db, ok, q), {outcome: "requested", gen: 3});
+  assert.deepStrictEqual(ok.log, [["mowasalat", "create", "o1:outbound:3"], DROP_HELD]);
+  assert.strictEqual(outLeg(db).gen, 3);
+
+  // الأعلى من الاثنَين هو المرجع، أيّاً كان الفارق.
+  const db2 = fakeDb({"orders/o2": {...BASE, transport: {outbound: {...HELD, gen: 2, gen_seq: 7}}}});
+  assert.strictEqual((await transport.claimLeg(db2, "o2", "outbound", true, "fake", NOW)).gen, 8);
+  const db3 = fakeDb({"orders/o3": {...BASE, transport: {outbound: {...HELD, gen: 9, gen_seq: 4}}}});
+  assert.strictEqual((await transport.claimLeg(db3, "o3", "outbound", true, "fake", NOW)).gen, 10);
+  // وساقٌ كُتبت قبلَ هذا الحقل: gen + 1 كما كان.
+  const db4 = fakeDb({"orders/o4": {...BASE, transport: {outbound: {state: "failed", gen: 4}}}});
+  assert.strictEqual((await transport.claimLeg(db4, "o4", "outbound", false, "fake", NOW)).gen, 5);
+});
+
+tAsync("(ط٦) تَغيّرَ الطلبُ ونحن ننتظرُ بديلةً تَعذّرت: السابقةُ يتيمةٌ فتُلغى، ولا تُرَدُّ ساقٌ لم تَعُد مطلوبة", async () => {
+  // (١) لم يَعُد الطلبُ يَنتظرُ رحلةً (أُلغي، أو فُكَّ إسنادُه) والساقُ ما زالت حجزَنا:
+  //     تُكتَبُ cancelled — لا تُرَدُّ رحلةٌ حيّةٌ إلى طلبٍ كهذا.
+  for (const [what, change] of [["إلغاء", {status: "cancelled"}], ["فكُّ إسناد", {driver_id: null}]]) {
+    const db = fakeDb({"orders/o1": heldOrder()});
+    const two = twoProviders({partner: {create: refused(503),
+      onCreate: () => Object.assign(db._store.get("orders/o1"), change)}});
+    const q = fakePush();
+    assert.deepStrictEqual(await handOver(db, two, q), {outcome: "superseded", gen: 2}, what);
+    assert.deepStrictEqual({state: outLeg(db).state, gen: outLeg(db).gen}, {state: "cancelled", gen: 2}, what);
+    assert.deepStrictEqual(two.log, [CREATE_2, DROP_HELD], what);
+    assert.strictEqual(q.calls.length, 0, what);
+  }
+
+  // (٢) الساقُ لم تَعُد حجزَنا (جيلٌ آخرُ حُجِز، أو أَلغاها مُشغّلُ الإلغاء): لا تُمَسّ،
+  //     والسابقةُ لا يَعرفُها أحدٌ سوانا فتُلغى هنا.
+  const others = [
+    ["جيلٌ آخر", {state: "requesting", gen: 3, provider: "mowasalat", reference: "o1:outbound:3"}],
+    ["أُلغيت", {state: "cancelled", gen: 2, provider: "mowasalat", reference: "o1:outbound:2"}],
+  ];
+  for (const [what, legNow] of others) {
+    const db = fakeDb({"orders/o1": heldOrder()});
+    const two = twoProviders({partner: {create: refused(503), onCreate: () => {
+      db._store.get("orders/o1").transport.outbound = {...legNow};
+    }}});
+    const q = fakePush();
+    assert.deepStrictEqual(await handOver(db, two, q), {outcome: "superseded", gen: 2}, what);
+    assert.deepStrictEqual(outLeg(db), legNow, `${what}: ساقُ غيرِنا كما هي`);
+    assert.deepStrictEqual(two.log, [CREATE_2, DROP_HELD], what);
+  }
+
+  // (٣) واليتيمةُ لم يَقبل مزوّدُها إلغاءَها: تنبيهٌ، لا سكوتٌ عن سيارةٍ بلا طلب.
+  const db = fakeDb({"orders/o1": heldOrder()});
+  const two = twoProviders({own: {cancel: NOT_CANCELLED},
+    partner: {create: refused(503), onCreate: () => {
+      db._store.get("orders/o1").status = "cancelled";
+    }}});
+  const q = fakePush();
+  assert.strictEqual((await handOver(db, two, q)).outcome, "superseded");
+  assert.strictEqual(q.calls.length, 1);
+  assert.strictEqual(q.calls[0][2], "الطلب #A-1: لم يَقبل المزوّد إلغاء رحلة الذهاب — ألغِها يدويّاً.");
+});
+
+tAsync("(ط٧) قامت البديلةُ وقد أُلغيَ الطلبُ في الأثناء: تُلغى الاثنتان — لا سيارةَ لطلبٍ أُلغي", async () => {
+  const cancelMeanwhile = (db) => () => {
+    const o = db._store.get("orders/o1");
+    o.status = "cancelled";
+    o.transport.outbound.state = "cancelled";
+  };
+  const db = fakeDb({"orders/o1": heldOrder()});
+  const two = twoProviders({partner: {onCreate: cancelMeanwhile(db)}});
+  const q = fakePush();
+  assert.deepStrictEqual(await handOver(db, two, q), {outcome: "superseded", gen: 2});
+  assert.deepStrictEqual(two.log, [CREATE_2, DROP_HELD, ["mowasalat", "cancel", "mowasalat_new"]]);
+  assert.strictEqual(outLeg(db).state, "cancelled");
+  assert.ok(!("provider_ride_id" in outLeg(db)), "لا معرّفَ رحلةٍ يُكتَبُ على ساقٍ أُلغيت");
+  assert.strictEqual(q.calls.length, 0);
+
+  // والبديلةُ لم يَقبل مزوّدُها إلغاءَها: تنبيهٌ بنصِّ مزوّدِها (لا نصَّ له ⇒ العامّ).
+  const db2 = fakeDb({"orders/o1": heldOrder()});
+  const two2 = twoProviders({own: {hint: "أخبِر السائقَ هاتفيّاً."},
+    partner: {onCreate: cancelMeanwhile(db2), cancel: NOT_CANCELLED}});
+  const q2 = fakePush();
+  assert.strictEqual((await handOver(db2, two2, q2)).outcome, "superseded");
+  assert.strictEqual(q2.calls.length, 1);
+  assert.strictEqual(q2.calls[0][2], "الطلب #A-1: لم يَقبل المزوّد إلغاء رحلة الذهاب — ألغِها يدويّاً.");
+});
+
+tAsync("(ط٨) الإبقاءُ بلا رحلةٍ قائمةٍ تُحفَظ ⇒ السلوكُ المعتاد: failed مكتوبةٌ وتنبيه", async () => {
+  const rows = [
+    ["ساقٌ فشلت", {state: "failed", gen: 1, provider: "fleet"}],
+    ["ساقٌ أُلغيت ومعها معرّف", {state: "cancelled", gen: 1, provider: "fleet", provider_ride_id: "o1_outbound_1"}],
+    ["حجزٌ بلا معرّفِ رحلة", {state: "requesting", gen: 1, provider: "fleet"}],
+  ];
+  for (const [what, prev] of rows) {
+    const db = fakeDb({"orders/o1": {...BASE, transport: {outbound: prev}}});
+    const two = twoProviders({partner: {create: refused(503)}});
+    const q = fakePush();
+    assert.deepStrictEqual(await handOver(db, two, q), {outcome: "failed", gen: 2}, what);
+    assert.strictEqual(outLeg(db).state, "failed", what);
+    assert.deepStrictEqual(two.log, [CREATE_2], what);
+    assert.strictEqual(q.calls.length, 1, what);
+  }
+  // ولا ساقَ أصلاً: طلبٌ أوّلُ عاديّ.
+  const db = fakeDb({"orders/o1": {...BASE}});
+  const q = fakePush();
+  assert.deepStrictEqual(await handOver(db, twoProviders({partner: {create: refused(503)}}), q),
+      {outcome: "failed", gen: 1});
+  assert.strictEqual(q.calls.length, 1);
+});
+
+// ═══ (ي) ما حولَ التحويل: العنوان، والطلبُ المحذوف، ونصُّ التنبيه، و`legNeeded` ═══
+
+t("(ي١) عنوانٌ ليس https كغيابِه: لا مزوّدَ، فلا يَخرجُ المفتاحُ على قناةٍ مكشوفة", () => {
+  const sel = (baseUrl) => transport.selectProvider({provider: "mowasalat", baseUrl}, {apiKey: "k"});
+  for (const bad of ["http://api.x", "ftp://api.x", "api.x", "//api.x", "", undefined,
+    "xhttps://api.x", "http://api.x/?next=https://"]) {
+    assert.strictEqual(sel(bad), null, String(bad));
+  }
+  assert.deepStrictEqual(sel("https://api.x").cfg, {baseUrl: "https://api.x", apiKey: "k"});
+  assert.strictEqual(sel("HTTPS://api.x").name, "mowasalat", "المخطَّطُ لا يُفرَّقُ بحالةِ الحرف");
+  // المحاكي لا عنوانَ له ولا مفتاح.
+  assert.strictEqual(transport.selectProvider({provider: "simulator", baseUrl: "http://x"}, {}).name, "simulator");
+  // والمكنسةُ لا تَجدُ شريكاً تُحوِّلُ إليه — لا أنّها تُحوِّلُ إلى عنوانٍ مكشوف.
+  const own = {name: "fleet", api: {}, cfg: {}};
+  const r = transport.resolveProviders(
+      {provider: "mowasalat", baseUrl: "http://api.x", dispatchPolicy: "own_first"}, {apiKey: "k"}, own);
+  assert.deepStrictEqual([r.provider, r.fallback, r.partner, r.providers.mowasalat], [own, null, null, null]);
+});
+
+tAsync("(ي٢) حذفُ الطلبِ: رحلتُه الحيّةُ تُلغى عندَ مزوّدِها من آخرِ ما عُرِف عنه، ولا كتابةَ على مستندٍ زال", async () => {
+  const live = {...BASE, transport: {
+    outbound: {state: "accepted", gen: 1, provider: "fake", provider_ride_id: "r_1"},
+    return: {state: "completed", gen: 1, provider: "fake", provider_ride_id: "r_0"}}};
+  const db = fakeDb({});
+  const p = fakeProvider();
+  const q = fakePush();
+  const done = await transport.handleOrderChange(db, {orderId: "o9", before: live, after: null}, deps(p, q));
+  assert.deepStrictEqual(done, [{type: "cancel", legs: ["outbound"]}]);
+  assert.deepStrictEqual(p.calls, [["cancel", "r_1"]], "الحيّةُ وحدَها، والمنتهيةُ لا تُمَسّ");
+  assert.strictEqual(db._writes.length, 0);
+  assert.ok(!db._store.has("orders/o9"), "كتابةٌ على مستندٍ محذوفٍ تَرمي أو تُعيدُ إنشاءَه");
+  assert.strictEqual(q.calls.length, 0);
+
+  // ومزوّدٌ لم يَقبل: تنبيهٌ برمزِ الطلبِ من آخرِ ما عُرِف عنه، ولا كتابةَ كذلك.
+  const p2 = fakeProvider({cancel: NOT_CANCELLED});
+  const q2 = fakePush();
+  await transport.handleOrderChange(db, {orderId: "o9", before: live, after: null}, deps(p2, q2));
+  assert.strictEqual(db._writes.length, 0);
+  assert.strictEqual(q2.calls.length, 1);
+  assert.ok(q2.calls[0][2].startsWith("الطلب #A-1: "), q2.calls[0][2]);
+  assert.deepStrictEqual(q2.calls[0][4], {orderId: "o9", leg: "outbound"});
+
+  // ومستندٌ زالَ ولا «قبلَ» له: لا شيءَ يُلغى ولا خطأ.
+  const p3 = fakeProvider();
+  await transport.cancelLegs(db, "o9", ["outbound", "return"], deps(p3, q), null);
+  assert.deepStrictEqual(p3.calls, []);
+});
+
+tAsync("(ي٣) نصُّ «تعذّر الإلغاء» من مزوّدِ الرحلةِ نفسِها؛ وغيابُه، أو غيابُ المزوّد، ⇒ النصُّ العامّ", async () => {
+  const two = twoProviders({own: {cancel: NOT_CANCELLED, hint: "أخبِر السائقَ هاتفيّاً."},
+    partner: {cancel: NOT_CANCELLED}});
+  const run = async (legName, legProvider, providers) => {
+    const leg = {state: "accepted", gen: 1, provider: legProvider, provider_ride_id: "r_1"};
+    const before = {...BASE, transport: {[legName]: leg}};
+    const after = {...before, status: "cancelled"};
+    const db = fakeDb({"orders/o1": after});
+    const q = fakePush();
+    await transport.handleOrderChange(db, {orderId: "o1", before, after},
+        {...deps(providers.mowasalat || null, q), providers});
+    assert.strictEqual(q.calls.length, 1, `${legName}/${legProvider}`);
+    return {call: q.calls[0], leg: db._store.get("orders/o1").transport[legName]};
+  };
+  const a = await run("outbound", "fleet", two.providers);
+  assert.deepStrictEqual([a.call[0], a.call[1], a.call[3]],
+      ["ADMIN_BROADCAST", "تعذّر إلغاء رحلة التوصيل 🚐", "admin_transport_alert"]);
+  assert.strictEqual(a.call[2], "الطلب #A-1: تعذّر إلغاء رحلة الذهاب — أخبِر السائقَ هاتفيّاً.");
+  assert.deepStrictEqual(a.call[4], {orderId: "o1", leg: "outbound"});
+  assert.deepStrictEqual(a.call[5], transport.ADMIN_ROLES);
+  assert.deepStrictEqual({state: a.leg.state, error: a.leg.error},
+      {state: "cancelled", error: "تعذّر إبلاغ المزوّد بالإلغاء"});
+
+  const b = await run("outbound", "mowasalat", two.providers);
+  assert.strictEqual(b.call[2], "الطلب #A-1: لم يَقبل المزوّد إلغاء رحلة الذهاب — ألغِها يدويّاً.");
+  // مزوّدٌ لم يَعُد مهيّأً (مفتاحٌ أُزيل): لا نداءَ يُمكن، فتنبيهٌ بالنصِّ العامّ لا سكوت.
+  const c = await run("outbound", "mowasalat", {fleet: two.own, mowasalat: null});
+  assert.strictEqual(c.call[2], "الطلب #A-1: لم يَقبل المزوّد إلغاء رحلة الذهاب — ألغِها يدويّاً.");
+  assert.strictEqual(c.leg.state, "cancelled");
+  // والعودةُ تُسمّى باسمِها.
+  const d = await run("return", "fleet", two.providers);
+  assert.strictEqual(d.call[2], "الطلب #A-1: تعذّر إلغاء رحلة العودة — أخبِر السائقَ هاتفيّاً.");
+  assert.deepStrictEqual(d.call[4], {orderId: "o1", leg: "return"});
+});
+
+t("(ي٤) هل ما زالت الساقُ مطلوبة؟ جدولٌ — و«الإلغاءُ» فيه هو «الإلغاءُ» في decide", () => {
+  const o = (status, more) => ({status, driver_id: "w1", ...(more || {})});
+  const rows = [
+    // [الطلب، الذهاب، العودة]
+    [null, "no", "no"],
+    [o("cancelled"), "no", "no"],
+    [o("scheduled", {driver_id: null}), "no", "no"],
+    [o("completed", {driver_id: ""}), "no", "no"],
+    [o("scheduled"), "yes", "hold"],
+    [o("assigned"), "yes", "hold"],
+    [o("accepted"), "yes", "hold"],
+    [o("on_the_way"), "yes", "hold"],
+    [o("in_progress"), "served", "hold"],
+    [o("completed"), "served", "yes"],
+    [o("pending"), "hold", "hold"],
+    [o("under_review"), "hold", "hold"],
+    [o(undefined), "hold", "hold"],
+  ];
+  for (const [order, out, ret] of rows) {
+    const what = JSON.stringify(order);
+    assert.strictEqual(transport.legNeeded(order, "outbound"), out, `ذهاب ${what}`);
+    assert.strictEqual(transport.legNeeded(order, "return"), ret, `عودة ${what}`);
+  }
+  // ما يَراه decide إلغاءً هو ما تَراه legNeeded «لا»: تعريفٌ واحدٌ، لا اثنانِ يَفترقان
+  // فتُلغى رحلةٌ هنا وتُرَدُّ هناك.
+  const liveOut = {transport: {outbound: {state: "accepted", gen: 1, provider_ride_id: "r_1"}}};
+  for (const status of ["cancelled", "canceled", "Cancelled", "rejected", "expired", "completed", "pending"]) {
+    const acts = transport.decide({...BASE, ...liveOut}, {...BASE, ...liveOut, status}, NOW.getTime());
+    assert.strictEqual(acts.some((a) => a.type === "cancel"),
+        transport.legNeeded({...BASE, status}, "outbound") === "no", status);
+  }
+  assert.deepStrictEqual(transport.legPatch("return", {state: "cancelled", error: null}),
+      {"transport.return.state": "cancelled", "transport.return.error": null});
 });
 
 (async () => {

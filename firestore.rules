@@ -78,6 +78,22 @@ service cloud.firestore {
         getUserRole() in ['admin', 'super_admin'];
     }
 
+    // سائقُ نقلٍ نشط (سائقو المؤسّسة) — مرآةُ `isActiveTransportDriver` في
+    // `functions/drivers.js`: دورُ حسابِ الدخول **و** تصنيفُ مستندِ الكادر
+    // (`drivers/{id}.type`) **و** لا معطَّلٌ ولا موقوف. كان الشرطُ الدورَ
+    // وحدَه، وشاشةُ الكادرِ تُعدِّلُ `type` بلا أن تَمسَّ الدور — فحسابٌ
+    // صُنِّفَ «عاملة» يَظلُّ يَقرأُ عروضَ الرحلات. والاختلافُ يُغلَقُ على
+    // الرفض: مستندٌ غائبٌ أو بلا `type` ليس سائقَ نقل.
+    function ownDriverDoc() {
+      return get(/databases/$(database)/documents/drivers/$(request.auth.uid)).data;
+    }
+    function isActiveTransportDriver() {
+      return isLoggedIn() && getUserRole() == 'driver' &&
+        ownDriverDoc().get('type', '') == 'driver' &&
+        ownDriverDoc().get('is_active', true) != false &&
+        ownDriverDoc().get('is_suspended', false) != true;
+    }
+
     // ─── أعلامُ الثقةِ الخادميّةِ: قائمةٌ واحدةٌ لمجموعتَي الطلبات ──────────
     //
     // **القاعدةُ كانت على سطحٍ واحدٍ من اثنَين (2026-10-05).** قائمةُ منعِ
@@ -593,6 +609,25 @@ service cloud.firestore {
                    // الإيقافُ قرارُ الإدارة: بلا هذين كان سائقٌ موقوفٌ يرفع
                    // إيقافَه بكتابةٍ مباشرة فيعود قابلاً للإسناد.
                    'is_active', 'is_suspended', 'role', 'type', 'pool']);
+    }
+
+    // ─── Transport rides (سائقو المؤسّسة) ─────────────────────────────────
+    // تَكتبُها الدوالُّ وحدَها (functions/fleet.js): القبولُ معاملةٌ مع الطلب،
+    // فكتابةٌ من الجهازِ تُسنِدُ رحلةً لسائقَين. والعرضُ المفتوحُ لا يَحملُ
+    // بياناتِ العميلة؛ تُنسَخُ عندَ القبولِ فلا يَراها إلّا سائقُها.
+    //
+    // والقراءةُ لسائقِ نقلٍ **نشطٍ** وحدَه في الفرعَين، ولرحلتِه **ما دامت
+    // بيدِه** (accepted/driving/arrived): كان فرعُ «رحلتي» بلا شرطٍ غيرِ
+    // المعرّف، فسائقٌ أُوقِفَ — أو حسابٌ أُعيدَ تصنيفُه — يَظلُّ يَقرأُ جوّالَ
+    // العميلةِ وموقعَها، ورحلةٌ انتهت تَبقى مقروءةً بما فيها إلى الأبد.
+    match /transport_rides/{rideId} {
+      allow read: if isAdmin() ||
+        (isLoggedIn() && resource.data.driver_uid == request.auth.uid &&
+          resource.data.status in ['accepted', 'driving', 'arrived'] &&
+          isActiveTransportDriver()) ||
+        (isLoggedIn() && resource.data.status == 'offered' &&
+          isActiveTransportDriver());
+      allow write: if false;
     }
 
     // ─── FCM Tokens ───────────────────────────────────────────────────────

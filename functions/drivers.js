@@ -44,6 +44,9 @@
 // والسائقُ (`driver`) لم يَعُد يُعَدُّ ولا يُحجَز: بقاؤه يَنفخُ السعةَ بمن لا
 // يُنظِّف، ويَحجزُ طلباً لمن لا يَحضُره.
 
+// المحجوزون على الطلب (`driver_id` ثمّ `worker_ids`) من موضعِهم الواحد.
+const {orderWorkerIds} = require("./slots");
+
 /** دورُ مَن يُسنَدُ إليه الطلبُ في `users/{id}` — `staff_role` هو الدور الحقيقي ثم `role` احتياطاً. */
 const DRIVER_ROLE = "worker";
 
@@ -104,6 +107,167 @@ function isActiveDriverDoc(driverData) {
 function isAssignableDriver(driverData, userData) {
   if (isPoolWorkerDoc(driverData)) return isActiveDriverDoc(driverData);
   return isActiveDriverDoc(driverData) && hasDriverRole(userData);
+}
+
+// ═══ وسائقُ النقلِ سؤالٌ آخر (طلبُ المالكِ 2026-12-25) ═══
+//
+// عادَ للمؤسّسةِ سائقون يَنقلون العاملاتِ إلى جانبِ مواصلات. دورُهم `driver`
+// وتُعرَضُ عليهم **رحلاتٌ** (`fleet.js`) لا طلبات: الطلبُ يُحجَزُ للعاملةِ
+// كما هو، والسعةُ عددُ العاملاتِ كما هي — فلا يَدخلون `isAssignableDriver`.
+//
+// والهويّةُ **شرطانِ معاً**: تصنيفُ مستندِ الكادرِ (`drivers/{id}.type`) ودورُ
+// حسابِ الدخول (`users/{id}`). كانت القاعدةُ تَقرأُ الدورَ وحدَه، وشاشةُ
+// الكادرِ تُعدِّلُ `type` بلا أن تَمسَّ الدور — فحسابٌ صُنِّفَ «عاملة» يَظلُّ
+// يَرى الرحلاتِ، وآخرُ صُنِّفَ «سائق» لا يَراها. الاختلافُ يُغلَقُ على الرفض:
+// مستندٌ بلا `type` أو بتصنيفٍ يُخالفُ دورَ حسابِه ليس سائقَ نقل. والتصنيفُ
+// يُثبَّتُ عندَ إنشاءِ الحساب.
+
+/** دورُ سائقِ النقلِ في `users/{id}`، وتصنيفُه في `drivers/{id}.type`. */
+const TRANSPORT_DRIVER_ROLE = "driver";
+
+/**
+ * هل يَقبلُ هذا الحسابُ رحلاتِ النقل؟ نشطٌ **و** مُصنَّفٌ سائقاً في مستندِ
+ * الكادر **و** حسابُ دخولٍ بدورِ سائق. غيابُ أيٍّ من الثلاثةِ ⇒ لا.
+ * @param {object|null|undefined} driverData بيانات `drivers/{id}`
+ * @param {object|null|undefined} userData بيانات `users/{id}`
+ * @return {boolean}
+ */
+function isActiveTransportDriver(driverData, userData) {
+  return isActiveDriverDoc(driverData) &&
+    driverData.type === TRANSPORT_DRIVER_ROLE && !!userData &&
+    (userData.staff_role || userData.role) === TRANSPORT_DRIVER_ROLE;
+}
+
+// ═══ ومَن يُحذَفُ حسابُه من شاشةِ الكادر ═══
+//
+// `deleteDriverAccount` يَحذفُ حسابَ الدخولِ نفسَه (Auth و`users`) لأيِّ معرّفٍ
+// له مستندٌ في `drivers`. والقواعدُ تُجيزُ لمديرِ الطلباتِ كتابةَ `drivers/{id}`
+// بأيِّ معرّف، وتَحصُرُ حذفَ `users` في المديرِ العامّ — فمستندُ كادرٍ يُكتَبُ
+// بمعرّفِ عميلةٍ أو مديرٍ ثمّ «يُحذَفُ» كان يَمحو حساباً ليس للكادر: صلاحيّةٌ
+// أوسعُ من القواعد. فالسؤالُ يُسألُ عن **حسابِ الدخول** لا عن مستندِ الكادر:
+// المستندُ يَكتبُه السائلُ نفسُه فلا يَشهدُ على شيء، و`users/{id}.role` لا
+// يُغيِّرُه في القواعدِ إلّا المديرُ العامّ.
+
+/** أدوارُ الكادرِ الميدانيِّ في `users/{id}`: العاملةُ وسائقُ النقل. */
+const FIELD_STAFF_ROLES = [DRIVER_ROLE, TRANSPORT_DRIVER_ROLE];
+
+/**
+ * هل يَجوزُ حذفُ حسابِ الدخولِ وراءَ مستندِ كادرٍ من شاشةِ الكادر؟
+ *
+ * بوجودِ `users/{id}`: دورُه الفعليُّ (`staff_role` ثمّ `role`، كما في
+ * `_assertAdmin`) دورُ كادرٍ ميدانيّ، ولا مستندَ له في `admins` — القواعدُ
+ * تَعُدُّ وجودَه إدارةً أيّاً كان الدور. فالعميلةُ والإداريُّ والدورُ الذي لا
+ * نعرفُه لا يُحذَفون من هنا لأحد.
+ *
+ * وبغيابِه (ولا `admins`) ⇒ نعم: مستندٌ قديمٌ أُضيفَ من اللوحةِ بلا حساب، أو
+ * سائقٌ قديمٌ بلا سجلِّ دور — وهما ما وُجِدَ الحذفُ لتنظيفِه. ولا يُضيَّقُ هذا
+ * الفرعُ بحارسٍ يُوهِم: القواعدُ تُجيزُ لمديرِ الطلباتِ أن يُنشئَ `users/{id}`
+ * بدورِ سائقٍ لمعرّفٍ لا سجلَّ له، فأيُّ شرطٍ هنا يُجتازُ بتلك الكتابة.
+ * @param {object|null|undefined} userData بيانات `users/{id}` (null إن غاب)
+ * @param {boolean} hasAdminDoc هل يوجد `admins/{id}`؟
+ * @return {boolean}
+ */
+function isDeletableStaffAccount(userData, hasAdminDoc) {
+  if (hasAdminDoc) return false;
+  if (!userData) return true;
+  return FIELD_STAFF_ROLES.includes(userData.staff_role || userData.role);
+}
+
+// ═══ ما يُرسِلُه الكادرُ الميدانيُّ إلى غيرِه عبر طابورِ الإشعارات ═══
+//
+// مُعالِجُ `notification_triggers` يَثِقُ بكلِّ كاتبٍ دورُه في `users/{id}` غيرُ
+// «عميل»: يُخاطِبُ أيَّ مستخدم، ويَبثُّ للإدارة، ويُرسِلُ بريداً من نطاقِ المنشأة —
+// **بعنوانٍ ونصٍّ من اختيارِه**. وذلك مقاسُ الإدارة. أمّا العاملةُ وسائقُ النقلِ
+// فحسابانِ على هاتفٍ شخصيّ، وكلُّ ما يُرسِلُه تطبيقُهما إلى غيرِهما اثنانِ لا
+// ثالثَ لهما: «السائق يقترب» إلى عميلةِ طلبٍ مُسنَدٍ إلى المُرسِل، و«تحديث
+// ميداني» إلى الإدارة — وسائقُ النقلِ لا يُرسِلُ منهما شيئاً (إشعاراتُ رحلتِه
+// يَكتبُها الخادم). فالثقةُ على قدرِ ذلك: النوعانِ وحدَهما، والأوّلُ مربوطٌ
+// بالطلب، **والنصُّ يَكتبُه الخادم** (المُرسِلُ يُسمّي الحدثَ ولا يَصوغُ ما
+// يَقرؤه غيرُه)، ولا بريدَ إلى غيرِه.
+
+const ADMIN_BROADCAST = "ADMIN_BROADCAST";
+
+/** نوعا إشعارِ الكادرِ الميدانيِّ إلى غيرِه — كما يَكتبُهما التطبيق. */
+const FIELD_NOTICE_TYPES = Object.freeze({
+  near: "driver_near",
+  admin: "admin_driver_update",
+});
+
+/** نصوصُ النوعَين — نسخةُ الخادمِ ممّا في التطبيق، والحارسُ يُطابقُهما. */
+const FIELD_NOTICE_TEXT = Object.freeze({
+  nearTitle: "السائق يقترب! 🚙",
+  nearBody: "السائق أصبح على بعد أقل من 2 كم من موقعك. استعد لاستلام الخدمة.",
+  adminTitle: "تحديث ميداني 📡",
+  adminActions: Object.freeze({
+    accepted: "قبل المهمة 🚚",
+    started: "بدأ العمل 🛠️",
+    completed: "أتم المهمة ✨",
+  }),
+});
+
+/**
+ * منزلةُ كاتبِ الإشعارِ من سجلِّه: `"staff"` إدارةٌ بثقتِها كما كانت،
+ * `"field"` كادرٌ ميدانيٌّ بنوعَيه وحدَهما، `"none"` لا ثقة.
+ *
+ * لا تُوسِّعُ ما كان: مَن لم يَكن موثوقاً بـ`role` (غائبٌ أو «عميل») يَبقى
+ * `"none"`. ثمّ تُضيِّق بالدورِ الفعليِّ (`staff_role` ثمّ `role`، وهو ما
+ * تَقرؤه القواعد): ميدانيٌّ ⇒ `"field"`، و«عميل» ⇒ `"none"`.
+ * @param {object|null|undefined} userData بيانات `users/{id}`
+ * @return {"staff"|"field"|"none"}
+ */
+function staffSenderTier(userData) {
+  if (!userData) return "none";
+  const r = userData.role;
+  if (r == null || r === "client") return "none";
+  const effective = userData.staff_role || r;
+  if (effective === "client") return "none";
+  return FIELD_STAFF_ROLES.includes(effective) ? "field" : "staff";
+}
+
+/**
+ * الإشعارُ الذي يَحقُّ لكادرٍ ميدانيٍّ أن يُرسِلَه إلى غيرِه — **بنصِّ الخادم** —
+ * أو `null` إن لم يكن طلبُه أحدَ النوعَين.
+ *
+ * لا تَأخذُ عنوانَ المُرسِلِ ولا نصَّه أصلاً: ما لا يَدخلُ لا يَخرج. ومن بياناتِه
+ * تَأخذُ الحالةَ (من ثلاثٍ معروفة) ورمزَ الطلبِ (حروفٌ وأرقامٌ فقط) ومعرّفَ
+ * الطلب، والاسمُ يُقرأ من سجلِّ الكادرِ الذي لا يَكتبُ صاحبُه اسمَه.
+ * @param {object} q
+ * @param {string} q.senderUid معرّفُ الكاتب (`createdBy`، والقواعدُ تَربطُه بالمصادقة)
+ * @param {*} q.toUid المستلِم
+ * @param {*} q.type نوعُ الإشعار
+ * @param {object|null|undefined} q.data بياناتُ الطلبِ كما كتبَها المُرسِل
+ * @param {object|null|undefined} q.order بياناتُ `orders/{data.orderId}` (null إن غاب)
+ * @param {*} q.senderName اسمُ المُرسِلِ من `drivers/{senderUid}`
+ * @return {{title: string, body: string, data: object}|null}
+ */
+function fieldStaffNotice({senderUid, toUid, type, data, order, senderName}) {
+  if (typeof senderUid !== "string" || !senderUid) return null;
+  const d = (data && typeof data === "object") ? data : {};
+  if (toUid === ADMIN_BROADCAST) {
+    if (type !== FIELD_NOTICE_TYPES.admin) return null;
+    const actions = FIELD_NOTICE_TEXT.adminActions;
+    if (typeof d.status !== "string" ||
+        !Object.prototype.hasOwnProperty.call(actions, d.status)) return null;
+    const code = String(d.code == null ? "" : d.code)
+        .replace(/[^0-9A-Za-z_-]/g, "").slice(0, 40);
+    const name = (typeof senderName === "string" ? senderName : "")
+        .replace(/\s+/g, " ").trim().slice(0, 40);
+    return {
+      title: FIELD_NOTICE_TEXT.adminTitle,
+      body: `السائق ${name || "—"} ${actions[d.status]} للطلب #${code || "—"}.`,
+      data: {code, status: d.status, driver: name},
+    };
+  }
+  if (type !== FIELD_NOTICE_TYPES.near) return null;
+  if (typeof toUid !== "string" || !toUid || toUid === senderUid) return null;
+  if (typeof d.orderId !== "string" || !d.orderId) return null;
+  if (!order || order.client_id !== toUid) return null;
+  if (!orderWorkerIds(order).includes(senderUid)) return null;
+  return {
+    title: FIELD_NOTICE_TEXT.nearTitle,
+    body: FIELD_NOTICE_TEXT.nearBody,
+    data: {orderId: d.orderId},
+  };
 }
 
 // ═══ العاملاتُ عددٌ تَضبطُه الإدارة (قرارُ المالك 2026-10-31) ═══
@@ -192,7 +356,8 @@ function assignabilityProblem(driverData, userData) {
   }
   if (!hasDriverRole(userData)) {
     return "هذا الحساب ليس كادر تنظيف — الطلبات تُسنَد للعاملات وحدهنّ " +
-      "(النقل عبر مواصلات). اختر عاملة، أو صحّح تصنيفه من شاشة الكادر.";
+      "(السائق تُعرض عليه الرحلات لا الطلبات). اختر عاملة، " +
+      "أو أنشئ له حساباً جديداً بالتصنيف الصحيح.";
   }
   return null;
 }
@@ -216,6 +381,14 @@ const GET_ALL_CHUNK = 300;
 
 module.exports = {
   DRIVER_ROLE,
+  TRANSPORT_DRIVER_ROLE,
+  isActiveTransportDriver,
+  FIELD_STAFF_ROLES,
+  isDeletableStaffAccount,
+  FIELD_NOTICE_TYPES,
+  FIELD_NOTICE_TEXT,
+  staffSenderTier,
+  fieldStaffNotice,
   POOL_WORKER_PREFIX,
   isPoolWorkerDoc,
   poolSize,

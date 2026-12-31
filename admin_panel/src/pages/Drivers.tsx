@@ -499,8 +499,9 @@ export default function Drivers() {
                                 <label className="block text-sm font-extrabold text-slate-700">تصنيف الموظف</label>
                                 <select aria-label="تصنيف الموظف" value={newDriver.type} onChange={e => setNewDriver({ ...newDriver, type: e.target.value })} className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 transition-all font-medium">
                                     <option value="worker">كادر تنظيف (Cleaning)</option>
+                                    <option value="driver">سائق نقل (ينقل العاملات)</option>
                                 </select>
-                                <p className="text-xs text-slate-400">سائقو المؤسسة أُزيلوا — النقل عبر «مواصلات». يُسجَّل هنا كادر التنظيف فقط.</p>
+                                <p className="text-xs text-slate-400">سائق النقل تُعرض عليه رحلات نقل العاملات في تطبيقه، وكادر التنظيف تُسند إليه الطلبات.</p>
                             </div>
                             <div className="space-y-2">
                                 <label className="block text-sm font-extrabold text-slate-700">اسم الكادر الكامل</label>

@@ -25,9 +25,16 @@
 // status, result}` ويُقرّرُ المُنادي. أخطاءُ الشبكةِ تَنتشرُ (المُنادي في
 // `transport.js` يَلتقطُها ويَكتبُ `failed` ويُنبّه). والتحليلُ متسامحٌ: جسمٌ
 // ليس JSON يَصيرُ `{}` لا استثناءً خامّاً.
+//
+// ولكلِّ نداءٍ **مهلة** (`REQUEST_TIMEOUT_MS`): مزوّدٌ معلَّقٌ لا يَردُّ ولا
+// يَرفضُ كان يُعلِّقُ المكنسةَ كلَّها حتى مهلةِ الدالّة. انقضاءُ المهلةِ خطأُ
+// شبكةٍ كغيرِه: يَنتشرُ من الطلبِ والإلغاء، ويُبتلَعُ في الاستعلام.
 
 /** ترويسةُ التوقيعِ المتوقَّعةُ في الويب هوك (افتراضيّة — تُعدَّلُ مع الوثائق). */
 const SIGNATURE_HEADER = "x-mowasalat-signature";
+
+/** مهلةُ كلِّ نداءٍ إلى مواصلات بالملّي ثانية. */
+const REQUEST_TIMEOUT_MS = 15000;
 
 /**
  * حالاتُ مواصلات → حالاتُنا الداخليّة (`transport.js`). ما لم يُعرَف يُعادُ
@@ -123,6 +130,7 @@ async function createRide(cfg, req) {
     method: "POST",
     headers: authHeaders(cfg.apiKey),
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const result = await parseJson(r);
   const rideId = result.id || result.ride_id || null;
@@ -147,6 +155,7 @@ async function cancelRide(cfg, rideId) {
     method: "POST",
     headers: authHeaders(cfg.apiKey),
     body: "{}",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const result = await parseJson(r);
   const ok = r.ok || r.status === 404;
@@ -170,6 +179,7 @@ async function getRide(cfg, rideId) {
     const r = await fetch(urlOf(cfg.baseUrl, `/v1/rides/${encodeURIComponent(rideId)}`), {
       method: "GET",
       headers: authHeaders(cfg.apiKey),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const result = await parseJson(r);
     return {ok: r.ok, httpStatus: r.status, status: normalizeStatus(result.status), result};
@@ -238,6 +248,7 @@ function parseWebhookEvent(body) {
 
 module.exports = {
   SIGNATURE_HEADER,
+  REQUEST_TIMEOUT_MS,
   STATUS_MAP,
   normalizeStatus,
   createRide,

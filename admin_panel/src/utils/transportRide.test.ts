@@ -5,6 +5,7 @@ import {
   transportLegOf,
   transportStateLabel,
   currentTransportLeg,
+  transportProviderLabel,
 } from './transportRide';
 
 // `import.meta.glob` لا `node:fs` — القاعدةُ المسجَّلةُ في هذا المستودع
@@ -54,6 +55,7 @@ describe('transportRide — مرآةُ transport_ride.dart وtransport.js', () =
       transport: {
         outbound: {
           state: 'accepted',
+          provider: 'fleet',
           driver: { name: 'سالم', phone: '0509', plate: 'أ ب ج 123' },
           eta_minutes: 7,
           error: '',
@@ -62,12 +64,24 @@ describe('transportRide — مرآةُ transport_ride.dart وtransport.js', () =
     };
     expect(transportLegOf(order, 'outbound')).toEqual({
       leg: 'outbound', state: 'accepted', driverName: 'سالم', driverPhone: '0509',
-      driverPlate: 'أ ب ج 123', etaMinutes: 7, error: null,
+      driverPlate: 'أ ب ج 123', etaMinutes: 7, error: null, provider: 'fleet',
     });
     expect(transportLegOf(order, 'return')).toBeNull();
     expect(transportLegOf({}, 'outbound')).toBeNull();
     expect(transportLegOf({ transport: 'x' }, 'outbound')).toBeNull();
     expect(transportLegOf({ transport: { outbound: { state: '' } } }, 'outbound')).toBeNull();
+  });
+
+  it('تسمياتُ الناقلِ تُطابقُ المرآةَ الدارتيّةَ حرفاً', () => {
+    const dart = read('/lib/utils/transport_ride.dart');
+    const i = dart.indexOf('String transportProviderLabel(');
+    const body = dart.slice(i, dart.indexOf('};', i));
+    const labels = [...body.matchAll(/'(\w+)' => '([^']+)'/g)];
+    expect(labels.length).toBe(3);
+    for (const [, provider, label] of labels) {
+      expect(transportProviderLabel(provider), provider).toBe(label);
+    }
+    expect(transportProviderLabel('uber')).toBe('غير معروف');
   });
 
   it('الساقُ الحاليّةُ: الذهابُ قبلَ الإنجازِ والعودةُ بعدَه', () => {

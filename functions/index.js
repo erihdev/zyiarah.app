@@ -24,7 +24,8 @@ const {parseKsaIso, riyadhBookingFields, riyadhLocalDate, riyadhLocalSlot,
   riyadhStamp, riyadhDayStartMs} = require("./ksa_time");
 const coupons = require("./coupons");
 const {isAssignableDriver, assignabilityProblem, chunk, GET_ALL_CHUNK,
-  POOL_WORKER_PREFIX, poolSize, poolSyncPlan} = require("./drivers");
+  POOL_WORKER_PREFIX, poolSize, poolSyncPlan,
+  isDeletableStaffAccount, staffSenderTier, fieldStaffNotice} = require("./drivers");
 const moyasar = require("./moyasar_api");
 const tamara = require("./tamara_api");
 const amounts = require("./amounts");
@@ -43,6 +44,7 @@ const slots = require("./slots");
 const phoneLib = require("./phone");
 // نقلُ العاملاتِ عبر مواصلات: السياسةُ في transport.js والنقلُ في mowasalat_api.js.
 const transport = require("./transport");
+const fleet = require("./fleet");
 const mowasalat = require("./mowasalat_api");
 initializeApp();
 
@@ -1448,6 +1450,32 @@ function _buildTemplateFallbackHtml(title, variables) {
 // مُعالِجٌ واحدٌ للطابورَين كي لا يَفترقا: ٣٤٠ سطراً من بريدٍ وقوالبَ ومرفقاتٍ
 // وإعادةِ محاولةٍ، ونسختان منها تَنحرفان.
 // ════════════════════════════════════════════════════════════════════════
+/**
+ * إشعارُ الكادرِ الميدانيِّ إلى غيرِه **كما يَكتبُه الخادم**، أو null إن لم يكن
+ * طلبُه أحدَ نوعَيه (`drivers.fieldStaffNotice` هو الحَكَم؛ هنا القراءتانِ فقط:
+ * الطلبُ الذي سمّاه، واسمُه من سجلِّ الكادرِ الذي لا يَكتبُ صاحبُه اسمَه).
+ * @param {object} trigger مستندُ الطابورِ كما كتبَه التطبيق
+ * @return {Promise<{title: string, body: string, data: object}|null>}
+ */
+async function _fieldStaffNotice(trigger) {
+  const db = getFirestore();
+  const senderUid = String(trigger.createdBy);
+  const data = (trigger.data && typeof trigger.data === "object") ? trigger.data : {};
+  let order = null;
+  let senderName = null;
+  if (trigger.toUid === "ADMIN_BROADCAST") {
+    const d = await db.collection("drivers").doc(senderUid).get();
+    senderName = d.exists ? d.data().name : null;
+  } else if (typeof data.orderId === "string" && data.orderId &&
+      !data.orderId.includes("/")) {
+    const o = await db.collection("orders").doc(data.orderId).get();
+    order = o.exists ? o.data() : null;
+  }
+  return fieldStaffNotice({
+    senderUid, toUid: trigger.toUid, type: trigger.type, data, order, senderName,
+  });
+}
+
 const _notifQueueOpts = {secrets: ["RESEND_API_KEY"], cpu: 0.25, retry: true};
 
 // retry: إعادة المحاولة عند فشل عابر (Resend/FCM) بدل فقد الإشعار للأبد. سجلّ
@@ -1459,7 +1487,10 @@ const _processNotifQueueDoc = async (event) => {
       const trigger = snap.data();
       if (!trigger || trigger.processed === true) return;
 
-      const {toUid, title, body, type, template, data = {}, targetRoles} = trigger;
+      const {toUid, type, template, targetRoles} = trigger;
+      // `let`: طلبُ الكادرِ الميدانيِّ يُستبدَلُ نصُّه وبياناتُه بما يَكتبُه الخادم
+      // (انظر حسابَ الثقةِ أدناه) — فلا يَبلغُ غيرَه حرفٌ من صياغتِه.
+      let {title, body, data = {}} = trigger;
       const attachmentUrls = Array.isArray(trigger.attachmentUrls) ? trigger.attachmentUrls : [];
       // تنقية البريد: علامات الاتجاه (U+200F) والمسافات الملتصقة من اللصق كانت تُفشل
       // Resend بـ «Invalid to field: non-ASCII» فيضيع الترحيب/تأكيد الطلب بصمت.
@@ -1495,6 +1526,18 @@ const _processNotifQueueDoc = async (event) => {
                 .doc(String(trigger.createdBy)).get();
             const r = cu.exists ? cu.data().role : null;
             senderIsTrusted = r != null && r !== "client";
+            // SECURITY: «موظّف» كانت تَشملُ العاملةَ وسائقَ النقل بثقةِ الإدارةِ
+            // كاملةً — أيَّ مستلِمٍ وبثَّ الإدارةِ بعنوانٍ ونصٍّ من اختيارِ حسابٍ
+            // على هاتفٍ شخصيّ. تطبيقُهما لا يُرسِلُ إلى غيرِهما إلّا نوعَين
+            // (`drivers.fieldStaffNotice`)، فلا يَمرُّ سواهما، **ونصُّهما يَكتبُه
+            // الخادم**. وما عداهما يُعامَلُ معاملةَ العميل: إلى نفسِه فقط.
+            const tier = senderIsTrusted ? staffSenderTier(cu.data()) : "none";
+            if (senderIsTrusted && tier !== "staff") {
+              const notice = tier === "field" ?
+                await _fieldStaffNotice(trigger) : null;
+              senderIsTrusted = notice != null;
+              if (notice) ({title, body, data} = notice);
+            }
           } catch { senderIsTrusted = false; }
         }
         const targetsOtherUser = toUid && toUid !== "ADMIN_BROADCAST" &&
@@ -1574,9 +1617,9 @@ const _processNotifQueueDoc = async (event) => {
           console.warn(`[EMAIL] Refused relay to unregistered recipient: ${recipientEmail}`);
           await snap.ref.update({emailStatus: "refused_unregistered_recipient"});
         }
-        // SECURITY: البريد لا يُرسله إلا الخادم (createdBy='server') أو موظّف (إدارة/سائق).
+        // SECURITY: البريد لا يُرسله إلا الخادم (createdBy='server') أو الإدارة.
         // عميلٌ عادي لا مسوّغ له لإرسال بريد — يمنع تصيّداً بنطاق الشركة عبر SDK الخام.
-        // (queuePush يختم createdBy='server'؛ بريد الصيانة/الإسناد ينشئه أدمن/سائق.)
+        // (queuePush يختم createdBy='server'؛ بريد الصيانة/الإسناد ينشئه أدمن.)
         let emailSenderOk = true;
         if (wantsEmail) {
           const cb = trigger.createdBy;
@@ -1590,7 +1633,10 @@ const _processNotifQueueDoc = async (event) => {
               // الدورُ من السجلّ: القواعدُ تَمنعُ المالكَ من كتابةِ `role`
               // و`staff_role` (حكرٌ على المدير العام)، فهو موضعُ ثقةٍ.
               const r = cu.exists ? cu.data().role : null;
-              if (r != null && r !== "client") {
+              // والكادرُ الميدانيُّ (عاملةٌ أو سائقُ نقل) ليس إدارة: تطبيقُه لا
+              // يُرسِلُ بريداً إلى أحد، فيَقعُ في فرعِ «إلى نفسِه» كالعميل.
+              if (r != null && r !== "client" &&
+                  staffSenderTier(cu.data()) === "staff") {
                 emailSenderOk = true;
               } else {
                 // **SECURITY: بريدُ «الإرسالِ إلى نفسِه» من المصادقةِ لا من
@@ -7069,6 +7115,22 @@ exports.deleteDriverAccount = onCall({cpu: 0.083}, async (request) => {
     throw new HttpsError("not-found", "السائق غير موجود");
   }
 
+  // **الحسابُ الذي يُحذَفُ من شاشةِ الكادرِ حسابُ كادرٍ ميدانيٍّ فحسب.** وجودُ
+  // `drivers/{id}` لا يَشهدُ على شيء: القواعدُ تُجيزُ لمديرِ الطلباتِ كتابتَه
+  // بأيِّ معرّف، فكان يَكتبُه بمعرّفِ عميلةٍ أو مديرٍ عامٍّ ثمّ يَمحو من هنا حسابَ
+  // دخولِه ومستندَه في `users` — وحذفُ `users` في القواعدِ للمديرِ العامِّ
+  // وحدَه. فيُسألُ عن حسابِ الدخولِ نفسِه، **قبلَ أيِّ حذف** (القاعدةُ ومَن
+  // تَشملُه في `drivers.js`).
+  const [targetUser, targetAdmin] = await Promise.all([
+    db.collection("users").doc(driverId).get(),
+    db.collection("admins").doc(driverId).get(),
+  ]);
+  if (!isDeletableStaffAccount(
+      targetUser.exists ? targetUser.data() : null, targetAdmin.exists)) {
+    throw new HttpsError("permission-denied",
+        "هذا الحساب ليس حساب عاملة أو سائق، فلا يُحذف من شاشة الكادر.");
+  }
+
   // حارس تكامل: حذف سائق وسط مهمة حيّة يترك الطلب بلا منفّذ والعميل يتتبّع
   // سائقاً غير موجود. نمنع الحذف ونطلب إعادة الإسناد أولاً — لا نحذف بصمت.
   const ACTIVE = ["assigned", "accepted", "on_the_way", "in_progress", "scheduled"];
@@ -7088,6 +7150,15 @@ exports.deleteDriverAccount = onCall({cpu: 0.083}, async (request) => {
   if (activeCount > 0) {
     throw new HttpsError("failed-precondition",
         `لا يمكن حذف السائق: لديه ${activeCount} طلب نشط — أعد إسنادها لسائق آخر أولاً.`);
+  }
+  // والحارسُ نفسُه لسائقِ النقل: رحلاتُه ليست طلباتٍ مُسنَدةً إليه (`driver_id`
+  // للعاملة) فلا يَراها العدُّ أعلاه، وحذفُ حسابِه وهي قائمةٌ يَتركُ عاملاتٍ في
+  // رحلةٍ لا يَستطيعُ أحدٌ إنهاءَها.
+  const liveRides = await fleet.liveRidesOf(db, driverId);
+  if (liveRides > 0) {
+    throw new HttpsError("failed-precondition",
+        `لا يمكن حذف السائق: لديه ${liveRides} رحلة نقل جارية — ` +
+        "انتظر انتهاءها أو حوّلها من تفاصيل الطلب أولاً.");
   }
 
   const name = driverSnap.data().name || driverId;
@@ -8054,11 +8125,14 @@ exports.tabbyWebhook = onRequest(
 //
 // التفعيلُ بمستندِ `system_configs/transport` (`enabled`, `provider`,
 // `hq_location`, `hq_label`, `lead_minutes`, `api_base_url`) — غيابُه يَعني
-// لا نقلَ، فالنشرُ آمنٌ قبلَ قرارِ التفعيل.
+// لا نقلَ، فالنشرُ آمنٌ قبلَ قرارِ التفعيل. و`dispatch_policy` (2026-12-25)
+// تَقولُ مَن يَنقل: الشريكُ وحدَه (الافتراض)، أو سائقو المؤسّسةِ أوّلاً ثمّ
+// الشريكُ بعدَ `own_accept_minutes`، أو سائقو المؤسّسةِ وحدَهم (`fleet.js`).
 
 /**
  * اعتمادياتُ النقلِ من الإعداداتِ والأسرار. `provider: null` يَعني «معطَّل
- * عمليّاً» (مواصلات بلا مفتاحٍ أو عنوان) ويُقال في السجلّ.
+ * عمليّاً» (مواصلات بلا مفتاحٍ أو عنوان، أو بعنوانٍ ليس `https://`) ويُقال في
+ * السجلّ.
  * @param {FirebaseFirestore.Firestore} db
  * @return {Promise<object>}
  */
@@ -8070,11 +8144,14 @@ async function _transportDeps(db) {
   } catch {
     apiKey = "";
   }
-  const provider = transport.selectProvider(cfg, {apiKey});
-  if (cfg.enabled && !provider) {
-    console.warn("[transport] enabled but no provider: missing MOWASALAT_API_KEY or api_base_url");
+  const now = new Date();
+  const own = fleet.fleetProvider(db, {queuePush, now});
+  const resolved = transport.resolveProviders(cfg, {apiKey}, own);
+  if (cfg.enabled && !resolved.partner && cfg.dispatchPolicy !== "own_only") {
+    console.warn("[transport] enabled but no partner: missing MOWASALAT_API_KEY, " +
+        "or api_base_url missing or not https");
   }
-  return {cfg, provider, queuePush, now: new Date()};
+  return {cfg, ...resolved, own, queuePush, now, GeoPoint};
 }
 
 exports.onOrderTransport = onDocumentWritten(
@@ -8120,7 +8197,7 @@ exports.mowasalatWebhook = onRequest(
       try {
         const ev = mowasalat.parseWebhookEvent(req.body);
         const r = await transport.applyRideEvent(getFirestore(), ev,
-            {queuePush, now: new Date(), GeoPoint});
+            {queuePush, now: new Date(), GeoPoint, providerName: "mowasalat"});
         console.log(`mowasalatWebhook: ${ev.reference || "?"} ${ev.status || "?"} → ${JSON.stringify(r)}`);
       } catch (e) {
         console.error("mowasalatWebhook processing error:", e.message);
@@ -8128,9 +8205,19 @@ exports.mowasalatWebhook = onRequest(
     });
 
 exports.sweepTransportRides = onSchedule(
-    {schedule: "every 10 minutes", timeZone: "Asia/Riyadh"},
+    // خمسٌ لا عشر: مهلةُ قبولِ سائقي المؤسّسةِ تُقاسُ بالدقائق. والمهلةُ أربعُ
+    // دقائق لا الدقيقةُ الافتراضيّة: المكنسةُ الأولى تُنادي الشريكَ (حتى ١٥ ثانيةً
+    // للنداء)، وانقطاعُها يَحرمُ المكنستَين بعدَها من دورِهما.
+    {schedule: "every 5 minutes", timeZone: "Asia/Riyadh", secrets: ["MOWASALAT_API_KEY"],
+      timeoutSeconds: 240},
     async () => {
       const db = getFirestore();
+      try {
+        const r = await fleet.sweepRides(db, await _transportDeps(db));
+        if (Object.values(r).some((x) => x > 0)) console.log(`[fleet] sweep: ${JSON.stringify(r)}`);
+      } catch (e) {
+        console.error("[fleet] sweepRides failed:", e.message);
+      }
       try {
         const n = await transport.sweepUnacceptedRides(db, {queuePush, now: new Date(), Timestamp});
         if (n) console.log(`[transport] sweep: ${n} unaccepted ride alert(s)`);
@@ -8151,8 +8238,37 @@ exports.sweepTransportRides = onSchedule(
     });
 
 /**
+ * فعلُ سائقِ المؤسّسةِ على رحلة: قبولٌ، انطلاقٌ، وصولٌ، إنهاءٌ، اعتذارٌ،
+ * وموقعُه وهو يَقود. الأهليّةُ والمِلكيّةُ في `fleet.updateRide` لا هنا.
+ */
+exports.updateFleetRide = onCall(
+    {cpu: 0.25, secrets: ["MOWASALAT_API_KEY"]},
+    async (request) => {
+      if (!request.auth) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول أولاً");
+      const {rideId, action, location} = request.data || {};
+      if (typeof rideId !== "string" || !/^[\w-]{1,200}$/.test(rideId) ||
+          !fleet.ACTIONS.includes(action)) {
+        throw new HttpsError("invalid-argument", "بيانات الرحلة غير صحيحة");
+      }
+      const db = getFirestore();
+      const deps = await _transportDeps(db);
+      // الاعتذارُ يَحتاجُ مَن يُعادُ الطلبُ منه؛ وما عداه رحلةٌ قائمةٌ تُكمَلُ
+      // ولو أُطفئَ النقلُ بعدَ قبولِها.
+      if (action === "release" && (!deps.cfg.enabled || !deps.provider)) {
+        throw new HttpsError("failed-precondition", "النقل غير مفعّل، تواصل مع الإدارة");
+      }
+      const r = await fleet.updateRide(db,
+          {uid: request.auth.uid, rideId, action, location}, deps);
+      if (!r.ok) throw new HttpsError("failed-precondition", fleet.REFUSALS[r.reason]);
+      return {ok: true, status: r.status};
+    });
+
+/**
  * إعادةُ طلبِ رحلةٍ بيدِ الإدارة (من تفاصيلِ الطلب) بعدَ فشلٍ أو إلغاءٍ من
- * المزوّد: جيلٌ جديدٌ يُلغي السابقَ إن كان حيّاً.
+ * المزوّد، أو **تحويلُها** بين سائقي المؤسّسةِ والشريكِ (`via`). الإعادةُ بلا
+ * `via` جيلٌ جديدٌ يُلغي السابقَ إن كان حيّاً. والتحويلُ يُبقي الرحلةَ القائمةَ
+ * حتى تَقومَ بديلتُها: تَعذّرت البديلةُ ⇒ بقيت القائمةُ كما هي ويُقالُ ذلك.
+ * وكلُّ رفضٍ هنا (`failed-precondition`) لا يُغيّرُ شيئاً ولا يُلغيه.
  */
 exports.retryTransportRide = onCall(
     {cpu: 0.25, secrets: ["MOWASALAT_API_KEY"]},
@@ -8168,13 +8284,33 @@ exports.retryTransportRide = onCall(
       if (!deps.cfg.enabled) {
         throw new HttpsError("failed-precondition", "نقل العاملات غير مفعّل في الإعدادات");
       }
+      const via = request.data && request.data.via;
+      if (via === "fleet" || via === "partner") {
+        // اختيارٌ صريحٌ: لا تحويلَ آليّاً فوراً من فوقِ اختيارِ الإدارة، والرحلةُ
+        // القائمةُ تَبقى حتى تَقومَ بديلتُها.
+        deps.provider = via === "fleet" ? deps.own : deps.partner;
+        deps.fallback = null;
+        deps.keepPrevious = true;
+      }
       if (!deps.provider) {
         throw new HttpsError("failed-precondition",
-            "مزوّد النقل غير مهيّأ: مفتاح مواصلات أو عنوان الواجهة غائب");
+            "مزوّد النقل غير مهيّأ: مفتاح مواصلات غائب، أو عنوان الواجهة غائب أو لا يبدأ بـhttps");
       }
-      const r = await transport.requestLeg(db, orderId, leg, true, deps);
+      // بلا سائقٍ نشطٍ لا يُعرَضُ شيءٌ على أحد: يُرفَضُ قبلَ أيِّ حجز، فلا يُكتَبُ
+      // جيلٌ فاشلٌ ولا يُمَسُّ ما هو قائم.
+      if (via === "fleet" && !(await fleet.hasActiveDriver(db))) {
+        throw new HttpsError("failed-precondition",
+            "لا يوجد سائق مؤسسة نشط الآن — لم يتغيّر شيء في الرحلة");
+      }
+      const r = await transport.requestLeg(db, orderId, leg, true, deps,
+          (cur) => !cur || !transport.UNDERWAY_STATES.includes(cur.state));
       if (r.outcome === "noop") {
-        throw new HttpsError("not-found", "الطلب غير موجود");
+        throw new HttpsError("failed-precondition",
+            "الطلب غير موجود، أو الرحلة بدأت فعلاً ولا يمكن إعادة طلبها");
+      }
+      if (r.outcome === "kept") {
+        throw new HttpsError("failed-precondition",
+            `تعذّر التحويل: ${r.error} — بقيت الرحلة الحالية كما هي`);
       }
       return {ok: r.outcome === "requested", outcome: r.outcome, gen: r.gen || null};
     });

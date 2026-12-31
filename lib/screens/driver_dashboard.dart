@@ -1,4 +1,6 @@
 import 'package:zyiarah/widgets/driver_store_deliveries.dart';
+import 'package:zyiarah/widgets/driver_transport_rides.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:zyiarah/utils/error_report.dart';
 import 'package:zyiarah/utils/map_tiles.dart';
 import 'package:zyiarah/utils/order_lifecycle.dart';
@@ -30,6 +32,7 @@ import 'package:zyiarah/utils/net_timeout.dart';
 import 'package:zyiarah/utils/phone_format.dart';
 import 'package:zyiarah/utils/transport_ride.dart';
 import 'package:zyiarah/utils/driver_activation.dart';
+import 'package:zyiarah/utils/fleet_ride.dart';
 import 'package:zyiarah/models/driver_schedule.dart';
 
 class DriverDashboard extends StatefulWidget {
@@ -104,9 +107,30 @@ class _DriverDashboardState extends State<DriverDashboard> {
     });
   }
 
+  // مسارُ إذنٍ واحدٌ في المرّة (انظر `_ensureLocationPermission`).
+  bool _permissionFlowRunning = false;
+
   /// يطلب إذن الموقع ثم يُنشئ تيار الموقع. بدون هذا الطلب الصريح لا يظهر مربّع الإذن
   /// على أندرويد وتفشل كل عمليات الموقع بصمت.
+  ///
+  /// **مسارٌ واحدٌ في المرّة.** يُنادى من الإقلاعِ، ومن زرَّي التفعيلِ (بطاقةُ
+  /// المهمّةِ وبطاقةُ الرحلة)، ومن رحلةٍ تَحتاجُ تتبّعاً بلا تدفّقٍ حيّ
+  /// (`_setTrackedRides`). وطلبانِ متزامنانِ يَفتحانِ إفصاحَين متراكبَين،
+  /// ويَرمي ثانيهما في النظامِ `PermissionRequestInProgressException` فيُقرأُ
+  /// «لم يُمنَح» والسؤالُ ما زالَ معروضاً. فالنداءُ أثناءَ مسارٍ جارٍ يَعودُ
+  /// بلا أثر: جوابُ الجاري يَكفيهما، وهو الذي يَبدأُ التدفّقَ بالوضعِ الذي
+  /// تَحتاجُه اللحظة (`_needsTracking`).
   Future<void> _ensureLocationPermission() async {
+    if (_permissionFlowRunning) return;
+    _permissionFlowRunning = true;
+    try {
+      await _requestLocationPermission();
+    } finally {
+      _permissionFlowRunning = false;
+    }
+  }
+
+  Future<void> _requestLocationPermission() async {
     final svc = ZyiarahLocationService();
     // إفصاحٌ بارزٌ **قبلَ** نافذةِ النظام (سياسةُ Play لبياناتِ الموقع،
     // وتَقرؤه مراجعةُ أبل كذلك): ما يُجمَع، ومتى، وأنّه لا يُجمَعُ في الخلفيّة.
@@ -144,9 +168,15 @@ class _DriverDashboardState extends State<DriverDashboard> {
     if (!mounted) return;
     if (granted) {
       if (mounted) setState(() => _locationDenied = false);
-      // (DRIVER-005/007) تدفّق الموقع الوحيد بوضع خفيف — يبدّله _startSync لوضع
-      // التتبّع عند المهمة النشطة. الواجهة تقرأ من _posHub (بثّ) فلا تعطّل إعادة اشتراك.
-      _startPositionStream(tracking: false);
+      // (DRIVER-005/007) تدفّق الموقع الوحيد: خفيفٌ ما لم يَحتَجْ شيءٌ تتبّعاً
+      // الآن — ويبدّله _startSync لوضع التتبّع عند المهمة النشطة. الواجهة تقرأ
+      // من _posHub (بثّ) فلا تعطّل إعادة اشتراك.
+      //
+      // **ورحلةٌ سبقت الإذنَ لا تَنتظرُ إعادةَ تشغيل:** كان الوضعُ هنا خفيفاً
+      // دائماً، ورحلةُ ذهابٍ «في الطريق» قبلَ المنحِ لا يُعادُ إبلاغُها
+      // (الودجةُ تُبلِّغُ عند تغيّرِ المجموعةِ وحدَه)، فيَبقى تتبّعُها معلّقاً
+      // حتى يُغلَقَ التطبيقُ ويُفتَح.
+      _startPositionStream(tracking: _needsTracking);
     } else {
       setState(() => _locationDenied = true);
       final messenger = ScaffoldMessenger.of(context);
@@ -207,7 +237,16 @@ class _DriverDashboardState extends State<DriverDashboard> {
   // لذا: مصدرٌ واحد، نُلغيه ونُعيد إنشاءه عند تبديل الوضع كي تُطبَّق الإعدادات فعلاً.
   StreamSubscription<Position>? _posSub;
   bool _posTracking = false;
-  bool _hasLocationStream = false;
+  // **«التدفّقُ حيّ» لا «جُرِّبَ بدؤه».** كان علَماً يُرفَعُ عند أوّلِ محاولةٍ
+  // ولا يَنزلُ أبداً، فتدفّقٌ ماتَ برفضِ الإذنِ يُقرأُ قائماً: زرُّ التفعيلِ
+  // يَختفي، وبطاقةُ الرحلةِ تَقولُ إنّ العميلةَ تَرى السائقَ ولا شيءَ يُرسَل.
+  //
+  // وهو `ValueNotifier` لا حقلٌ يَتبعُه `setState`: بطاقةُ الرحلةِ تُصغي إليه
+  // وحدَها. و`setState` هنا عند موتِ التدفّقِ يُعيدُ بناءَ `_buildMainSection`،
+  // فيُنادى `_startSync`، فيُبدأُ التدفّقُ بلا إذنٍ فيَموتُ، فيُعادُ البناء —
+  // حلقةٌ لا تَنتهي.
+  final ValueNotifier<bool> _locationLive = ValueNotifier<bool>(false);
+  bool get _hasLocationStream => _locationLive.value;
   // حارس تداخل: نداءان متزامنان لـ _startPositionStream (طلب الإذن + مزامنة المهمة)
   // كانا يُنشئان اشتراكين ويُيتّمان أحدهما (تسريب GPS لا يُلغى أبداً). لا يُنشئ
   // الاشتراك إلا حامل أحدث جيل، ويُرفع الجيل في dispose فلا يُنشأ اشتراك بعد الإغلاق.
@@ -256,10 +295,12 @@ class _DriverDashboardState extends State<DriverDashboard> {
   /// تحديثات خلفية للرفع المستمر)، false لعرض المسافة قبل الانطلاق. الإلغاء ثم
   /// إعادة الإنشاء إلزامي: geolocator يتجاهل إعدادات تدفّق قائم.
   Future<void> _startPositionStream({required bool tracking}) async {
+    // بعدَ التخلّصِ لا تدفّقَ يُنشأُ ولا مُصغٍ يُبلَّغ.
+    if (!mounted) return;
     if (_posSub != null && _posTracking == tracking) return;
     final gen = ++_posStreamGen;
     _posTracking = tracking;
-    _hasLocationStream = true;
+    _locationLive.value = true;
     await _posSub?.cancel();
     _posSub = null;
     // نداء أحدث (أو dispose) سبقنا أثناء انتظار الإلغاء — لا نُنشئ اشتراكاً يتيماً.
@@ -274,23 +315,160 @@ class _DriverDashboardState extends State<DriverDashboard> {
             .updateDriverLocation(oid, GeoPoint(pos.latitude, pos.longitude))
             .catchError((e) => debugPrint("Location sync write error: $e"));
       }
+      _sendRideLocations(pos);
     }, onError: (e) {
       if (e is PermissionDeniedException) {
-        // DRIVER-006: إذن الموقع سُحب أثناء الجلسة — أوقف وأبلغ السائق.
-        _stopSync();
+        // DRIVER-006: الإذنُ غيرُ ممنوح — التدفّقُ ماتَ ولن يُرسِلَ شيئاً.
+        //
+        // **الميّتُ يُلغى ويُصفَّرُ ويَنزلُ علَمُه، ولا يُعادُ بدؤه من هنا.**
+        // كان يُنادى `_stopSync` فتُعيدُ بدءَه خفيفاً — بلا إذنٍ أيضاً — فيَموتُ
+        // ثانيةً ويَبقى اشتراكُه الميّتُ في `_posSub` والعلَمُ مرفوعاً: فكلُّ
+        // بدءٍ لاحقٍ بالوضعِ نفسِه يَعودُ من حارسِ «قائمٌ بهذا الوضع»، ومنحُ
+        // الإذنِ بعدَها لا يُحيي شيئاً حتى يُعادَ تشغيلُ التطبيق. و`geolocator`
+        // لا يَفتحُ اشتراكاً أصليّاً جديداً ما دامَ القديمُ غيرَ مُلغى.
+        //
+        // والإحياءُ بيدِ السائق: زرُّ التفعيلِ في بطاقةِ المهمّةِ وفي بطاقةِ
+        // الرحلةِ يَمرُّ بمسارِ الإذنِ، وهو يَبدأُ التدفّقَ إن مُنِح.
+        if (gen != _posStreamGen) return;
+        final dead = _posSub;
+        _posSub = null;
+        _posTracking = false;
+        _activeOrderId = null;
+        _locationLive.value = false;
+        dead?.cancel();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('⚠️ تعطّل التتبع — إذن الموقع مسحوب. يُرجى إعادة تشغيل التطبيق لاستئناف الخدمة.'),
+            SnackBar(
+              content: const Text('⚠️ تعطّل التتبّع — إذن الموقع غير ممنوح.'),
               backgroundColor: Colors.red,
-              duration: Duration(seconds: 6),
+              duration: const Duration(seconds: 6),
+              action: SnackBarAction(
+                label: 'تفعيل',
+                textColor: Colors.white,
+                onPressed: _ensureLocationPermission,
+              ),
             ),
           );
         }
       } else {
         debugPrint("Location stream error: $e");
+        _stopStreamIfDead(e, gen);
       }
     });
+  }
+
+  /// خطأٌ في البثِّ غيرُ رفضِ الإذنِ الصريح: **هل ماتَ البثُّ به؟**
+  ///
+  /// كان يُكتَبُ في السجلِّ وحدَه، والموتُ لا يَصلُ دائماً باسمِ رفضِ الإذن:
+  /// على iOS سحبُ الإذنِ وإطفاءُ خدمةِ الموقعِ يَصلانِ خطأَ تحديثٍ عامّاً،
+  /// وعلى أندرويد يَصلُ إطفاءُ الخدمةِ باسمِه هو لا باسمِ الإذن. فيَبقى العلَمُ
+  /// مرفوعاً والاشتراكُ في `_posSub`: بطاقةُ الرحلةِ تَقولُ إنّ العميلةَ تَرى
+  /// السائقَ ولا شيءَ يُرسَل، ولا زرَّ تفعيلٍ يَظهر، ولو ظهرَ لَعادَ من حارسِ
+  /// «قائمٌ بهذا الوضع». والحكمُ في `fleetLocationFault`، وسؤالُه للجهازِ بلا
+  /// نافذةِ إذن.
+  ///
+  /// والميّتُ يُعامَلُ كما في رفضِ الإذن: يُلغى ويُصفَّرُ ويَنزلُ علَمُه
+  /// ويُخبَرُ السائقُ، ولا يُعادُ بدؤه من هنا — إحياؤه بمسارِ الإذنِ الذي
+  /// تَضغطُه يدُه (شريطُ التنبيه، وبطاقةُ الرحلة، وبطاقةُ المهمّة).
+  Future<void> _stopStreamIfDead(Object error, int gen) async {
+    final fault = await fleetLocationFault(
+      error,
+      serviceEnabled: Geolocator.isLocationServiceEnabled,
+      permission: Geolocator.checkPermission,
+    );
+    // عثرةٌ عابرة: البثُّ قائمٌ فلا يُمَسّ.
+    if (fault == null) return;
+    // نداءٌ أحدثُ (أو dispose) سبقَ الجواب: ذاك ألغى هذا الاشتراكَ بنفسِه،
+    // والعلَمُ بعدَ dispose لا يُكتَب.
+    if (gen != _posStreamGen) return;
+    final dead = _posSub;
+    // خطآنِ متتابعانِ على البثِّ نفسِه: الأوّلُ نظّفَ وأخبر، فلا يُخبَرُ مرّتَين.
+    if (dead == null) return;
+    // **`_activeOrderId` و`_posTracking` لا يُمَسّانِ هنا عن قصد**، وبه
+    // يَفترقُ عن فرعِ رفضِ الإذن. `_buildMainSection` تُنادي `_startSync` مع
+    // كلِّ بناء، وحارسُها (المهمّةُ نفسُها والوضعُ تتبّع) هو ما يَمنعُها من
+    // بدءٍ أعمى في كلِّ مرّة. وبدءٌ أعمى وخدمةُ الموقعِ مُطفأةٌ يَفتحُ على
+    // أندرويد نافذةَ النظامِ «شغِّل الموقع» — فتصفيرُهما يَفتحُها على العاملةِ
+    // مع كلِّ بناء. فالحارسُ يَبقى كما كان قبلَ الخطأ، ومسارُ الإذنِ يَبدأُ
+    // بوضعِ التتبّعِ لأنّ المهمّةَ ما زالت تُقرأُ في `_needsTracking`.
+    _posSub = null;
+    _locationLive.value = false;
+    dead.cancel();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(fault.notice),
+          backgroundColor: Colors.red,
+          duration: const Duration(seconds: 6),
+          action: SnackBarAction(
+            label: 'تفعيل',
+            textColor: Colors.white,
+            onPressed: _ensureLocationPermission,
+          ),
+        ),
+      );
+    }
+  }
+
+  // ——— سائقُ المؤسّسة: موقعُه في طريقِ الذهابِ يُرفَعُ على رحلاتِه ———
+  // الرحلةُ ليست طلباً مُسنَداً إليه (`driver_id` للعاملة)، فلا يَكتبُ على
+  // الطلبِ مباشرةً: الخادمُ يَتحقّقُ أنّ الرحلةَ له ثمّ يَضعُ الموقعَ حيثُ
+  // تَقرؤه خريطةُ العميلةِ ورادارُ الإدارة.
+  //
+  // **مجموعةٌ لا معرّفٌ واحد.** قد تَكونُ للسائقِ أكثرُ من رحلةِ ذهابٍ «في
+  // الطريق» معاً، ومعرّفٌ واحدٌ كان يَرفعُ الموقعَ على أُولاها وحدَها فلا
+  // يَصلُ الخادمَ موقعٌ على البقيّة. فكلُّ موقعٍ يُرفَعُ على كلِّ رحلةٍ في
+  // المجموعةِ، ولكلِّ رحلةٍ مهلتُها (`FleetLocationThrottle`).
+  Set<String> _trackedRides = const <String>{};
+  final FleetLocationThrottle _rideThrottle = FleetLocationThrottle();
+
+  /// هل يَحتاجُ شيءٌ الآنَ وضعَ التتبّع: مهمّةٌ نشطةٌ أو رحلةُ ذهابٍ في الطريق.
+  bool get _needsTracking => _activeOrderId != null || _trackedRides.isNotEmpty;
+
+  /// مجموعةُ الرحلاتِ التي يُرفَعُ موقعُه عليها — تُبلِّغُها الودجةُ عند
+  /// كلِّ تغيّر، وفارغةً عند زوالِها.
+  ///
+  /// **بلا `setState`:** تُنادى من `dispose` الودجةِ أيضاً، و`setState` على
+  /// الأبِ في تلك اللحظةِ يَرمي. ولا حاجةَ إليه: لا شيءَ في الشاشةِ يُرسَمُ
+  /// من هذه المجموعة.
+  ///
+  /// والخطوةُ قرارٌ نقيٌّ في `fleetTrackingStep`: رحلةٌ تَحتاجُ تتبّعاً بلا
+  /// تدفّقٍ حيٍّ **تَمرُّ بمسارِ الإذنِ** ولا تَبدأُ التدفّقَ عمياء — البدءُ
+  /// الأعمى بلا إذنٍ يُميتُ التدفّقَ ويَتركُ اشتراكاً لا يُرسِل.
+  void _setTrackedRides(Set<String> rideIds) {
+    _trackedRides = Set.unmodifiable(rideIds);
+    _rideThrottle.retainOnly(_trackedRides);
+    switch (fleetTrackingStep(
+      ridesTracked: _trackedRides.isNotEmpty,
+      streamAlive: _hasLocationStream,
+      orderActive: _activeOrderId != null,
+    )) {
+      case FleetTrackingStep.track:
+        _startPositionStream(tracking: true);
+      case FleetTrackingStep.light:
+        _startPositionStream(tracking: false);
+      case FleetTrackingStep.askPermission:
+        _ensureLocationPermission();
+      case FleetTrackingStep.none:
+        break;
+    }
+  }
+
+  /// يَرفعُ الموقعَ على كلِّ رحلةٍ حانَ إرسالُها — نداءٌ كلَّ ربعِ دقيقةٍ على
+  /// الأكثرِ **لكلِّ رحلة** (`kFleetLocationMinInterval`).
+  void _sendRideLocations(Position pos) {
+    for (final rideId
+        in _rideThrottle.takeDue(_trackedRides, DateTime.now())) {
+      FirebaseFunctions.instance
+          .httpsCallable('updateFleetRide')
+          .call({
+            'rideId': rideId,
+            'action': 'location',
+            'location': {'lat': pos.latitude, 'lng': pos.longitude},
+          })
+          .timeout(kNetCallTimeout)
+          .then((_) {}, onError: (e) => debugPrint("Ride location error: $e"));
+    }
   }
 
   void _startSync(String orderId) {
@@ -302,7 +480,15 @@ class _DriverDashboardState extends State<DriverDashboard> {
   void _stopSync() {
     _activeOrderId = null;
     // ارجع للتدفّق الخفيف (بلا خدمة أمامية) — تبقى المسافة تعمل لمهمة مجدولة قادمة.
-    if (_hasLocationStream) _startPositionStream(tracking: false);
+    // ورحلةُ ذهابٍ في الطريقِ تُبقي وضعَ التتبّع: هذه تُنادى مع كلِّ بناءٍ
+    // لسائقٍ بلا مهامّ، فكانت تُنزِلُ تدفّقَ رحلتِه إلى الخفيفِ ولا يَرفعُه شيء.
+    if (_hasLocationStream) _startPositionStream(tracking: _needsTracking);
+  }
+
+  /// سائقُ نقلٍ لا كادرُ تنظيف — من مستندِ `drivers` نفسِه (`type`).
+  static bool _isTransportDriver(DocumentSnapshot? doc) {
+    final d = doc?.data();
+    return d is Map && d['type'] == 'driver';
   }
 
   @override
@@ -311,7 +497,9 @@ class _DriverDashboardState extends State<DriverDashboard> {
     _posStreamGen++;
     _posSub?.cancel();
     _activeOrderId = null;
+    _trackedRides = const <String>{};
     _posHub.close();
+    _locationLive.dispose();
     super.dispose();
   }
 
@@ -402,6 +590,17 @@ class _DriverDashboardState extends State<DriverDashboard> {
                             children: [
                               // توصيلاتُ المتجرِ المُسندةُ من الإدارة (store_orders) —
                               // قسمٌ مستقلٌّ فوقَ مهامِّ الخدمات، يَختفي حين لا شيء.
+                              // رحلاتُ نقلِ العاملاتِ — لسائقِ المؤسّسةِ وحدَه
+                              // (كادرُ التنظيفِ لا تُعرَضُ عليه، والقواعدُ
+                              // تَرفضُ قراءتَه لها).
+                              if (_currentDriverId != null &&
+                                  _isTransportDriver(snapshot.data))
+                                DriverTransportRides(
+                                  driverId: _currentDriverId!,
+                                  onTrackedRides: _setTrackedRides,
+                                  locationLive: _locationLive,
+                                  onEnableLocation: _ensureLocationPermission,
+                                ),
                               if (_currentDriverId != null)
                                 DriverStoreDeliveries(driverId: _currentDriverId!),
                               _buildMainSection(),

@@ -1,3 +1,4 @@
+import 'package:zyiarah/utils/transport_ride.dart';
 import 'package:flutter/material.dart';
 import 'package:zyiarah/utils/map_tiles.dart';
 import 'package:flutter/services.dart';
@@ -221,11 +222,15 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     // «جاري حساب المسافة...» كانت تُعرض لكلِّ طلبٍ بلا موقعِ سائق — ومنه
     // طلبٌ لم يُسنَد بعد، فتنتظر العميلةُ حساباً لن يأتي. النصُّ يقول الآن
     // لماذا لا مسافة.
+    //
+    // والاسمُ المعروضُ ومَن يَبلُغُه الزرّانِ قرارٌ واحدٌ يُقرأُ مرّةً هنا
+    // (`TrackingTeamView`) — فلا يَفترقُ الاسمُ في البطاقةِ عن الرقمِ في الزرّ.
+    final team = TrackingTeamView.fromOrder(data);
     String distanceInfo;
     if (driverLoc != null && clientLoc != null) {
       double dist = _coreService.getDistanceInMeters(driverLoc.latitude, driverLoc.longitude, clientLoc.latitude, clientLoc.longitude);
       distanceInfo = "يبعد الفريق عنكِ: ${_coreService.getFormattedDistance(dist)}";
-    } else if (_driverName(data) == null) {
+    } else if (team.name == null) {
       distanceInfo = "بانتظار تعيين الفريق";
     } else if (status == 'completed') {
       distanceInfo = "اكتملت الخدمة";
@@ -265,7 +270,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(color: Color(0xFF660033), fontWeight: FontWeight.bold, fontSize: 12)),
                           ),
-                          _buildStaleStatus(data['last_location_update']),
+                          _buildStaleStatus(data),
                         ],
                       ),
                     ],
@@ -301,9 +306,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                     IconButton(
                       tooltip: 'محادثة واتساب',
                       onPressed: () {
-                        final phone = data['driver_phone'] as String?;
-                        if (phone != null && phone.isNotEmpty) {
-                          _whatsappDriver(phone);
+                        // رقمٌ يُطلَبُ فعلاً أو لا رقم: النائبُ `000000000`
+                        // لا يَبلغُ الرابط (القاعدةُ في `TrackingTeamView`).
+                        final contact = team.contact;
+                        if (contact != null) {
+                          _whatsappDriver(contact.phone, contact.who);
                         } else {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(content: Text('عذراً، رقم الفريق غير متوفر حالياً')),
@@ -315,9 +322,9 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
                     IconButton(
                       tooltip: 'اتصال مباشر',
                       onPressed: () {
-                        final phone = data['driver_phone'] as String?;
-                        if (phone != null && phone.isNotEmpty) {
-                          _callDriver(phone);
+                        final contact = team.contact;
+                        if (contact != null) {
+                          _callDriver(contact.phone, contact.who);
                         } else {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(content: Text('عذراً، رقم اتصال الفريق غير متوفر حالياً')),
@@ -332,7 +339,7 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
           const SizedBox(height: 25),
           _buildStepper(status, data),
           const Divider(height: 40),
-          _buildDriverInfo(data),
+          _buildDriverInfo(data, team),
           const SizedBox(height: 20),
           _buildServiceSummary(data),
         ],
@@ -410,7 +417,8 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     );
   }
 
-  Widget _buildDriverInfo(Map<String, dynamic> data) {
+  Widget _buildDriverInfo(Map<String, dynamic> data, TrackingTeamView team) {
+    final contactNote = team.contactNote;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(color: Colors.grey.shade50, borderRadius: BorderRadius.circular(16), border: Border.all(color: Colors.grey.shade100)),
@@ -422,11 +430,29 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text("الفريق المعيَّن", style: TextStyle(fontSize: 11, color: Colors.grey)),
-                Text(_driverName(data) ?? "لم يُعيَّن فريق بعد",
+                Text(team.title, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                Text(team.name ?? "لم يُعيَّن فريق بعد",
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                // الزرّانِ أعلاه قد يَبلُغانِ سائقَ الرحلةِ لا الفريقَ المكتوبَ
+                // هنا (العاملاتُ بلا جوّالات) — فيُقالُ مَن يَرِنُّ هاتفُه.
+                if (contactNote != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.phone_in_talk_rounded, size: 12, color: Color(0xFF660033)),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(contactNote,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11, color: Color(0xFF660033))),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
           ),
@@ -450,15 +476,6 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     );
   }
 
-
-  /// اسمُ الفريقِ المعيَّن، أو `null` إن لم يُعيَّن. شاشةُ تفاصيلِ الطلبِ
-  /// الإداريّةُ تكتب `'None'` حرفيّاً حين يُزالُ السائق — فكانت العميلةُ تقرأ
-  /// «None» اسماً لفريقِها.
-  static String? _driverName(Map<String, dynamic> data) {
-    final n = (data['assigned_driver'] ?? '').toString().trim();
-    if (n.isEmpty || n == 'None') return null;
-    return n;
-  }
 
   /// تقييمُ السائق على الطلب، أو `null` إن لم يُختم. صفرٌ أو قيمةٌ تالفة =
   /// لا تقييم، لا «0.0 ★».
@@ -503,18 +520,11 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     );
   }
 
-  Widget _buildStaleStatus(dynamic timestamp) {
-    if (timestamp == null) return const SizedBox();
-    
-    DateTime lastUpdate;
-    if (timestamp is Timestamp) {
-      lastUpdate = timestamp.toDate();
-    } else {
-      return const SizedBox();
-    }
-
-    final diff = DateTime.now().difference(lastUpdate).inMinutes;
-    if (diff >= 5) {
+  /// شارةُ «اتصال ضعيف» — **حيث يُنتظَرُ موقعٌ وحدَه**. كانت تُرسَمُ لكلِّ
+  /// حالةٍ متى قَدُمَ آخرُ موقع، فتَبقى طوالَ الخدمةِ بعدَ أن أنزلَت سيّارةُ
+  /// النقلِ العاملةَ وسَكتَت بالتصميم. القاعدةُ في `trackingWeakSignal`.
+  Widget _buildStaleStatus(Map<String, dynamic> data) {
+    if (trackingWeakSignal(data, now: DateTime.now())) {
       return Container(
         margin: const EdgeInsets.only(right: 8),
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -559,21 +569,23 @@ class _OrderTrackingScreenState extends State<OrderTrackingScreen> {
     }
   }
 
-  Future<void> _whatsappDriver(String phone) async {
+  /// `who` صاحبُ الرقمِ («الفريق» أو «سائق الرحلة») — فرسالةُ التعذّرِ تُسمّي
+  /// رقمَ مَن هو، ولا تَقولُ «رقم الفريق» عن رقمِ السائق.
+  Future<void> _whatsappDriver(String phone, String who) async {
     final number = whatsappNumber(phone);
     if (number.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('تعذّر فتح واتساب — رقم الفريق: $phone')));
+            SnackBar(content: Text('تعذّر فتح واتساب — رقم $who: $phone')));
       }
       return;
     }
     await _openExternal(Uri.parse('https://wa.me/$number'),
-        'تعذّر فتح واتساب — رقم الفريق: $phone');
+        'تعذّر فتح واتساب — رقم $who: $phone');
   }
 
-  Future<void> _callDriver(String phone) async {
+  Future<void> _callDriver(String phone, String who) async {
     await _openExternal(
-        Uri.parse('tel:$phone'), 'تعذّر فتح الاتصال — رقم الفريق: $phone');
+        Uri.parse('tel:$phone'), 'تعذّر فتح الاتصال — رقم $who: $phone');
   }
 }

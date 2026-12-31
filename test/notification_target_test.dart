@@ -473,6 +473,9 @@ void main() {
       // لا شاشةَ وجهةٍ لهما: أحدُهما سائقٌ في تنبيهٍ إداريٍّ، والآخرُ
       // مُعرِّفُ المُحال في تنبيهِ فشلِ إحالة — كلاهما سياقٌ لا مَقصد.
       'driverId', 'refereeUid', 'clientId', 'userId', 'toUid',
+      // رحلةُ سائقِ المؤسّسة: تَظهرُ في قسمِ الرحلاتِ على لوحتِه نفسِها
+      // (صندوقُ السائقِ لا يَفتحُ شيئاً لأيِّ نوع).
+      'rideId',
     };
     final unknown = written.difference(read).difference(notADestination);
     expect(unknown, isEmpty,

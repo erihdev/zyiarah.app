@@ -194,6 +194,11 @@ void main() {
     'task_reminder',
     // إسنادُ توصيلِ متجرٍ (2026-10-24): التوصيلةُ تَظهرُ في لوحتِه نفسِها.
     'store_delivery_assigned',
+    // رحلاتُ سائقي المؤسّسة (2026-12-25): عرضُ رحلةٍ وإلغاؤها — تَظهرانِ في
+    // قسمِ الرحلاتِ على لوحتِه نفسِها. (الاسمانِ بلا `driver` ولا `offer`
+    // عمداً: `categoryOf` تَقرؤهما «طلبات» و«عروضاً» فتَفتحُ شاشةَ عميلة.)
+    'ride_available',
+    'ride_cancelled',
   };
   const deadTrigger = <String>{
     // `notifyClientOnMaintenanceRejected` مُشغّلٌ على `maintenance_requests`
