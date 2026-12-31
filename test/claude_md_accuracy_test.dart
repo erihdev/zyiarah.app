@@ -23,6 +23,35 @@ const _doc = 'CLAUDE.md';
 
 String _read(String path) => File(path).readAsStringSync();
 
+/// هل يَبدأُ هذا السيرُ بدفعٍ إلى **فرع**؟ (الدمجُ في main دفعٌ إلى فرع.)
+/// قاعدةُ GitHub: `push` بمرشِّحِ `tags` وحدَه لا يَعملُ لدفعِ الفروع، وأيُّ
+/// `push` سواه — بلا مرشِّح، أو بـ`branches`، أو بـ`paths` — يَعمل.
+bool _startsOnBranchPush(String yaml) {
+  final lines = yaml.split('\n');
+  final at = lines.indexWhere((l) => l.startsWith('on:'));
+  if (at < 0) return false;
+  // الصيغةُ السطريّة: `on: push` أو `on: [push, workflow_dispatch]` — بلا مرشِّح.
+  final inline = lines[at].substring(3).split('#').first;
+  if (RegExp(r'\bpush\b').hasMatch(inline)) return true;
+  int? level; // إزاحةُ أسماءِ المُشغِّلات تحت `on:`
+  var inPush = false, sawPush = false, tags = false, branches = false;
+  for (final l in lines.skip(at + 1)) {
+    final t = l.trimLeft();
+    if (t.isEmpty || t.startsWith('#')) continue;
+    final lead = l.length - t.length;
+    if (lead == 0) break; // المفتاحُ العلويُّ التالي
+    level ??= lead;
+    if (lead == level) {
+      inPush = RegExp(r'^(-\s*)?push\b').hasMatch(t);
+      sawPush = sawPush || inPush;
+    } else if (inPush) {
+      if (RegExp(r'^tags(-ignore)?\s*:').hasMatch(t)) tags = true;
+      if (RegExp(r'^branches(-ignore)?\s*:').hasMatch(t)) branches = true;
+    }
+  }
+  return sawPush && (branches || !tags);
+}
+
 void main() {
   group('CLAUDE.md تطابق الشفرة', () {
     test('لا تدّعي وجود ZyiarahFirebaseService.instance', () {
@@ -50,7 +79,8 @@ void main() {
       expect(
         doc.contains('do not use plain `Text()`'),
         isFalse,
-        reason: 'Flutter يشكّل العربية ويرتّبها اتجاهياً أصلاً؛ النهي عن Text() '
+        reason:
+            'Flutter يشكّل العربية ويرتّبها اتجاهياً أصلاً؛ النهي عن Text() '
             'يدفع لتشكيل مسبق يُفسد النص.',
       );
       expect(
@@ -124,6 +154,7 @@ void main() {
         final c = text.lastIndexOf('»', at);
         return o > c;
       }
+
       for (final lie in ['المجموعةُ ليست في CI', 'ليست في CI أصلاً']) {
         for (final m in RegExp(RegExp.escape(lie)).allMatches(doc)) {
           expect(insideQuote(doc, m.start), isTrue,
@@ -144,6 +175,77 @@ void main() {
       for (final f in files) {
         expect(File('functions/$f').existsSync(), isTrue,
             reason: 'functions/$f مذكورٌ في test:emulator ولا وجودَ له');
+      }
+    });
+
+    test('ما تَدّعيه الوثيقةُ عن بناءِ المتجرَين يُقرَأُ من ملفّاتِ السير', () {
+      // قسمُ CI/CD قال حتى 2026-12-31 إنّ كلَّ دفعٍ إلى main يَبني للمتجرَين
+      // عبر Codemagic — وCodemagic لم يَبنِ شيئاً منذ 2026-10-31. فقيلَ
+      // للمالكِ مرّتَين إنّ الدمجَ يُشغّلُ البناء، ولم يُشغِّل شيئاً. المسارُ
+      // الحيُّ يدويّ: لا `ios_release.yml` ولا `android_release.yml` يَبدأُ
+      // بدفعٍ إلى فرع. فما دامَ كذلك يَفتتحُ القسمُ بقولِه ويُسمّي المسارَين.
+      // وإن صارَ أحدُهما يَبدأُ بالدمجِ يوماً سقطَ الفحصُ حتى تُراجَعَ
+      // الدعوى — فهو يَعضُّ في الاتّجاهَين. (ما لا يُقرَأُ من المستودع —
+      // هل يَبني Codemagic فعلاً — تَقولُه الوثيقةُ ولا يَدّعيه هذا الفحص.)
+
+      // القارئُ نفسُه يُمتحَنُ أوّلاً، وإلّا كان «لا يَبني» صمتاً لا حُكماً.
+      expect(
+          _startsOnBranchPush('on:\n  push:\n    branches: [main]\n'), isTrue);
+      expect(
+          _startsOnBranchPush('on:\n  push:\n  workflow_dispatch:\n'), isTrue);
+      expect(
+          _startsOnBranchPush('on:\n  push:\n    paths: ["lib/**"]\n'), isTrue);
+      expect(_startsOnBranchPush('on: [push, workflow_dispatch]\n'), isTrue);
+      expect(_startsOnBranchPush('on: push\n'), isTrue);
+      expect(
+          _startsOnBranchPush(
+              "on:\n  push:\n    tags:\n      - 'v*'\n    branches: [main]\n"),
+          isTrue);
+      expect(
+          _startsOnBranchPush(
+              "on:\n  push:\n    tags:\n      - 'v*'\n  workflow_dispatch:\n"),
+          isFalse);
+      expect(_startsOnBranchPush('on:\n  workflow_dispatch:\n'), isFalse);
+      expect(
+          _startsOnBranchPush('on:\n  workflow_dispatch:\n    inputs:\n'
+              "      note:\n        description: 'push to the store'\n"),
+          isFalse,
+          reason: 'كلمةُ push في وصفِ مُدخَلٍ ليست مُشغِّلاً');
+
+      const releaseWorkflows = ['ios_release.yml', 'android_release.yml'];
+      final onMerge = <String>[];
+      for (final f in releaseWorkflows) {
+        final yaml = _read('.github/workflows/$f');
+        expect(RegExp(r'^on:', multiLine: true).hasMatch(yaml), isTrue,
+            reason: 'تعذّرت قراءةُ مُشغِّلاتِ $f');
+        expect(yaml, contains('workflow_dispatch'),
+            reason: '$f لم يَعُدْ يُشغَّلُ يدويّاً — راجِع قسمَ CI/CD');
+        if (_startsOnBranchPush(yaml)) onMerge.add(f);
+      }
+
+      final doc = _read(_doc);
+      final start = doc.indexOf('\n## CI/CD\n');
+      final end = doc.indexOf('\n## Environment & Config\n');
+      expect(start >= 0 && end > start, isTrue,
+          reason: 'تعذّر عزلُ قسمِ CI/CD');
+      final opening = doc
+          .substring(start, end)
+          .split('\n')
+          .firstWhere((l) => l.trim().isNotEmpty && !l.startsWith('## '));
+
+      const claim = 'A merge to `main` builds nothing for the stores';
+      if (onMerge.isNotEmpty) {
+        expect(opening, isNot(contains(claim)),
+            reason: '$onMerge صارَ يَبدأُ بدفعٍ إلى فرع — فدعوى «الدمجُ لا '
+                'يَبني» في الوثيقةِ لم تَعُدْ صحيحة');
+      } else {
+        expect(opening, contains(claim),
+            reason: 'مسارا الإصدارِ يدويّان، وقسمُ CI/CD لا يَفتتحُ بذلك — '
+                'فيَعودُ القارئُ إلى ظنِّ أنّ الدمجَ يَبني للمتجرَين');
+        for (final f in releaseWorkflows) {
+          expect(opening, contains(f),
+              reason: 'الفقرةُ الافتتاحيّةُ لا تُسمّي المسارَ اليدويَّ $f');
+        }
       }
     });
 
