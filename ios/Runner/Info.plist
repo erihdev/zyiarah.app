@@ -99,7 +99,7 @@
 	     نظيرَه؛ الفاتورةُ تُشارَكُ PDFاً)، والمكتبةُ تُقرأُ في ثلاثةِ
 	     مواضعَ إداريّةٍ وحدَها (`ImageSource.gallery`). -->
 		<key>NSPhotoLibraryUsageDescription</key>
-		<string>نحتاج الوصول إلى صورك لاختيار صور العاملين والمنتجات والعروض من حساب الإدارة.</string>
+		<string>نصل إلى مكتبة صورك من حساب الإدارة فقط عند اختيار صورة من المعرض، مثلاً لرفع صورة عاملة جديدة أو منتج أو عرض، وتُرفع الصورة المختارة لتظهر للعملاء داخل التطبيق.</string>
 		<key>UIViewControllerBasedStatusBarAppearance</key>
 		<false/>
 		<!-- NSMicrophoneUsageDescription حُذِف (2026-10-05): لا استعمالَ

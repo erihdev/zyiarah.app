@@ -107,7 +107,10 @@ class ZyiarahNotificationService {
           ?.createNotificationChannel(_channel);
 
       const AndroidInitializationSettings androidSettings =
-          AndroidInitializationSettings('@mipmap/ic_launcher');
+          // `launcher_icon` لا `ic_launcher`: الأوّلُ يُشيرُ إليه المانيفست (أيقونةُ
+          // التطبيق وأيقونةُ FCM الافتراضية) فيبقى بعد تقليصِ الموارد، والثاني لا
+          // يَذكرُه إلا هذا السطرُ من Dart — و`isShrinkResources` لا يَرى Dart.
+          AndroidInitializationSettings('@mipmap/launcher_icon');
       const DarwinInitializationSettings iosSettings =
           DarwinInitializationSettings();
 

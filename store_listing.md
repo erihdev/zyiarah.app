@@ -33,7 +33,7 @@ Zyiarah is the premier application for home services (cleaning, maintenance, car
 Zyiarah is a project of Moath Yahya Mohammed Al-Maliki Foundation.
 
 ## 4. الكلمات المفتاحية (Keywords)
-زيارة, جازان, الداير, فيفاء, العيدابي, نظافة, شغالات, عاملات, تمارا, صيانة, منزل, Zyiarah, Jazan, Home services, Cleaning, Tamara.
+زيارة, جازان, الداير, فيفاء, العيدابي, نظافة, تنظيف منازل, تنظيف بالساعة, باقات شهرية, صيانة, منزل, Zyiarah, Jazan, Home services, Cleaning, Hourly cleaning.
 
 ## 5. ملاحظات مراجعة التطبيق (App Reviewer Notes)
 إلى مراجعي App Store / Google Play:
@@ -51,7 +51,7 @@ Zyiarah is a project of Moath Yahya Mohammed Al-Maliki Foundation.
 - وتبريرُ الدخولِ قبلَ الحجزِ (Apple 5.1.1(v)): `Sign-in is required before booking because orders, payment records, ZATCA tax invoices and the wallet balance are account-specific, driver assignment and live tracking are tied to a verified user, and subscription contracts are signed electronically under the user identity. The service catalog is browsable without sign-in (guest screen). All items sold are physical services delivered at the customer's home (no digital content), so payment goes through external gateways (Moyasar / Tamara).`
 
 ### 2. ميزة الموقع الجغرافي (Location — while in use only)
-نظام التتبع في التطبيق ضروري نظراً لطبيعة العمل في المناطق الجبلية الوعرة (جازان). يُستخدم الموقع الجغرافي لربط العملاء بأقرب سائق متاح، ولتزويد العميل بتحديثات حية عن موقع السائق القادم إليه **والتطبيقُ مفتوح**. لا يَطلبُ التطبيقُ موقعاً في الخلفيّةِ على أيٍّ من المنصّتَين: على iOS أُزيل نمطُ `location` من `UIBackgroundModes` (سببُ رفضِ 2.5.4 لنسخة 1.2.50)، وعلى أندرويد لا يُعلَنُ `ACCESS_BACKGROUND_LOCATION`. تم توضيح ذلك للمستخدم في رسالة طلب الصلاحية.
+نظام التتبع في التطبيق ضروري نظراً لطبيعة العمل في المناطق الجبلية الوعرة (جازان). يُستخدم الموقع الجغرافي لتحديد منطقة الخدمة وسعرها وعنوان الزيارة عند الحجز، ولتزويد العميل بتحديثات حية عن موقع الفريق أثناء تنفيذ الزيارة **والتطبيقُ مفتوح** (الإسنادُ بالوقت لا بالمسافة؛ لا توجد ميزة «أقرب سائق»). لا يَطلبُ التطبيقُ موقعاً في الخلفيّةِ على أيٍّ من المنصّتَين: على iOS أُزيل نمطُ `location` من `UIBackgroundModes` (سببُ رفضِ 2.5.4 لنسخة 1.2.50)، وعلى أندرويد لا يُعلَنُ `ACCESS_BACKGROUND_LOCATION`. تم توضيح ذلك للمستخدم في رسالة طلب الصلاحية.
 
 ### 3. بوابة الدفع (Tamara Integration)
 نحن نستخدم "Tamara" كبوابة دفع وتقسيط معتمدة في السعودية. شاشة الدفع تفتح عبر WebView رسمي وآمن، ويتم توجيه المستخدم لصفحة نجاح الدفع داخل التطبيق لإصدار الفاتورة الضريبية.
