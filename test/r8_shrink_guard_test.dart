@@ -49,6 +49,8 @@ void main() {
       '* extends com.google.gson.reflect.TypeToken',
       '* implements java.lang.reflect.Type',
       '* implements android.os.Parcelable',
+      // jar خامٌ داخل moyasar 3.0.5 بلا قواعدَ مرفقةٍ ويَستخدمُ الانعكاس.
+      'com.samsung.android.sdk.samsungpay.**',
     });
   });
 

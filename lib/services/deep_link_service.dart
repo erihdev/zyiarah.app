@@ -76,9 +76,13 @@ class ZyiarahDeepLinkService {
     if (user == null) return;
 
     final ZyiarahFirebaseService firebaseService = ZyiarahFirebaseService();
-    final String role = await firebaseService.getUserRole(user.uid) ?? 'client';
+    // لا تخمينَ عند فشلِ قراءةِ الدور: «client» الافتراضيُّ كان يُرسلُ السائقةَ
+    // والإدارةَ إلى شاشاتِ العميلة (النمطُ نفسُه الذي أزاله main.dart).
+    final String? role = await firebaseService.getUserRole(user.uid);
+    if (role == null) return;
     final bool isAdmin = ['super_admin', 'orders_manager', 'accountant_admin', 'marketing_admin', 'admin'].contains(role);
-    final bool isDriver = role == 'driver';
+    // `worker` ميدانيٌّ كالسائق في main.dart وrouter.dart وnotification_service.
+    final bool isDriver = role == 'driver' || role == 'worker';
 
     if (resource == 'order') {
        if (isDriver) {

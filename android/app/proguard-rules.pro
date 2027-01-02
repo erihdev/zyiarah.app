@@ -71,3 +71,10 @@
 -dontwarn com.google.android.play.core.tasks.**
 -dontwarn com.google.android.play.core.splitcompat.**
 -dontwarn com.google.android.play.core.splitinstall.**
+
+# Samsung Pay SDK (samsungpay_2.22.00.jar داخل moyasar 3.0.5): ملفُّ jar خامٌ بلا
+# قواعدِ مستهلكٍ مرفقة، ويَستخدمُ الانعكاسَ (Class.forName وgetDeclaredField على
+# BuildConfig الخاصّ به)، فتقليصُ R8 الحقيقيُّ (2027-01-02) يُفشلُ تهيئتَه على
+# أجهزةِ جالاكسي. هذه هي الحزمةُ الوحيدةُ المحفوظةُ بكاملها عمداً.
+-keep class com.samsung.android.sdk.samsungpay.** { *; }
+-dontwarn com.samsung.android.sdk.samsungpay.**
